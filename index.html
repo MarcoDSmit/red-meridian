@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Red Meridian — Colony Sim</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="./build/red-meridian.js"></script>
+</head>
+<body>
+<section id="landing" aria-labelledby="landing-title">
+  <canvas id="landing-art" width="1000" height="570" aria-hidden="true"></canvas>
+  <div class="landing-copy">
+    <p class="eyebrow">VESPER EXPEDITION / SOL 01</p>
+    <h1 id="landing-title">Red Meridian</h1>
+    <p class="intro">Four people, one lander, and a signal nobody can explain.</p>
+    <p>Commander Mara Vale brings the crew down in Vesper Basin with enough supplies to get started. The survey says there’s ice to the east. Deep beneath the landing site, an old signal repeats at the same hour every night.</p>
+    <p>Build a settlement into the crater wall. Assign specialists, scout the basin for supplies, and follow the signal from the first landing to First Contact, then build ports and settlements across three galaxies.</p>
+    <div class="actions"><button id="enter">Begin expedition</button><button id="briefing-toggle" aria-expanded="false" aria-controls="briefing">Time controls</button><button data-difficulty-open>Difficulty</button><button id="title-music-toggle" aria-pressed="false" aria-describedby="title-music-status">Title music</button></div>
+    <audio id="title-music" src="./title-theme.mp3" preload="none" loop></audio>
+    <p id="title-music-status" role="status" hidden></p>
+    <div id="briefing" hidden></div>
+  </div>
+</section>
+<div id="game-shell" hidden>
+<header class="top">
+  <div class="brand"><span class="mark">◉</span><div><h1>Red Meridian</h1><p>VESPER COLONY</p></div></div>
+  <div id="clock"></div>
+  <div class="time-controls" aria-label="Simulation speed">
+    <button data-speed="0">Pause</button><button data-speed="1">1×</button><button data-speed="3">3×</button>
+    <button data-difficulty-open>Difficulty</button><button id="step" title="Advance one local day">Next sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
+  </div>
+</header>
+<div id="game-time-guide" hidden></div><div id="stocks" class="stocks" aria-label="Colony resources"></div>
+<main>
+  <nav aria-label="Game views"><button data-view="colony">Settlements</button><button data-view="map">Planetary map</button><button data-view="stars">Star chart</button><button data-view="crew">Crew</button><button data-view="leader">Commander</button><button data-view="research">Research</button><button data-view="trade">Trade</button></nav>
+  <div class="layout">
+    <section class="primary" aria-label="Current view"><div id="view"></div></section>
+    <aside><div id="detail"></div><section class="log"><h2>Mission log</h2><ol id="log"></ol></section></aside>
+  </div>
+</main>
+<footer><span id="save-status"></span><button id="export">Export save</button><button id="import">Import save</button><input id="save-file" type="file" accept=".json,application/json" hidden><button id="restart">New colony</button></footer>
+<button id="return-landing" class="return-link">Mission briefing</button></div><dialog id="difficulty-dialog" aria-labelledby="difficulty-heading">
+  <form id="difficulty-form">
+    <h2 id="difficulty-heading">Colony difficulty</h2>
+    <div class="difficulty-options">
+      <label><input type="radio" name="difficulty" value="standard" checked> <span><b>Standard</b><small>Original landing supplies.</small></span></label>
+      <label><input type="radio" name="difficulty" value="easy"> <span><b>Easy</b><small>Extra supplies once during Pioneer or Industrial.</small></span></label>
+    </div>
+    <div id="difficulty-supplies"></div>
+    <p id="difficulty-note" class="muted"></p>
+    <div class="actions"><button type="submit">Apply difficulty</button><button id="difficulty-cancel" type="button">Cancel</button></div>
+  </form>
+</dialog>
+</body>
+</html>
+
+
+

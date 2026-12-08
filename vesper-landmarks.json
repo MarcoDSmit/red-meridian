@@ -1,0 +1,117 @@
+{
+  "type": "map",
+  "version": "1.10",
+  "tiledversion": "1.12.2",
+  "orientation": "orthogonal",
+  "renderorder": "right-down",
+  "infinite": false,
+  "width": 5,
+  "height": 5,
+  "tilewidth": 627,
+  "tileheight": 627,
+  "nextlayerid": 3,
+  "nextobjectid": 4,
+  "layers": [
+    {
+      "id": 1,
+      "name": "Terrain overrides",
+      "type": "tilelayer",
+      "width": 5,
+      "height": 5,
+      "x": 0,
+      "y": 0,
+      "opacity": 1,
+      "visible": true,
+      "data": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        1,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Landmarks",
+      "type": "objectgroup",
+      "draworder": "topdown",
+      "x": 0,
+      "y": 0,
+      "opacity": 1,
+      "visible": true,
+      "objects": [
+        {
+          "id": 1,
+          "name": "Westwall Ridge",
+          "type": "Landmark",
+          "point": true,
+          "x": 940.5,
+          "y": 1567.5,
+          "rotation": 0,
+          "visible": true,
+          "width": 0,
+          "height": 0
+        },
+        {
+          "id": 2,
+          "name": "Vesper Landing",
+          "type": "Landmark",
+          "point": true,
+          "x": 1567.5,
+          "y": 1567.5,
+          "rotation": 0,
+          "visible": true,
+          "width": 0,
+          "height": 0
+        },
+        {
+          "id": 3,
+          "name": "Glasswater Ice Field",
+          "type": "Landmark",
+          "point": true,
+          "x": 2194.5,
+          "y": 1567.5,
+          "rotation": 0,
+          "visible": true,
+          "width": 0,
+          "height": 0
+        }
+      ]
+    }
+  ],
+  "tilesets": [
+    {
+      "firstgid": 1,
+      "name": "Planet terrain",
+      "columns": 2,
+      "tilecount": 4,
+      "tilewidth": 627,
+      "tileheight": 627,
+      "spacing": 0,
+      "margin": 0,
+      "image": "planet-textures.png",
+      "imagewidth": 1254,
+      "imageheight": 1254
+    }
+  ]
+}

@@ -1,0 +1,750 @@
+import {Sim} from "./sim";
+import {drawAtlas, drawRoutes} from "./atlas";
+import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world";
+import {renderCrew, leaveCrew} from "./crew";
+import {decode, openSave, restore, storeSave} from "./storage";
+import {resourceIcons} from "./resource-icons";
+import {library} from "./library";
+import {portraitStyle} from "./portraits";
+
+const $ = selector => document.querySelector(selector);
+const safe = value => String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+let state=Sim.fresh();
+let started=false, startDifficulty="standard";
+let currentView="colony", selectedRoom=2, selectedSector=13, selectedCrew=0, speed=0, elapsed=0, message="";
+let db, pendingSave="", saveSequence=0;
+let party=[], transport=[], selectedBrief="", selectedSite=homeSector;
+let deepTask=false, researchEpoch=null, researchFocus="", destinationFocus=0, flightCrew=[];
+const homeCenter=sectors[homeSector].map(value=>value+.5);
+const camera={center:[...homeCenter],size:76};
+let suppressMapClick=false;
+const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>1×</b> advances a sol every 8 seconds, <b>3×</b> runs three times faster, and <b>Pause</b> stops automatic turns. <b>Next sol</b> advances one day immediately, even while paused.";
+
+function save() {
+  const snapshot=JSON.stringify(state);
+  if(snapshot===pendingSave) return;
+  pendingSave=snapshot;
+  const sequence=++saveSequence;
+  storeSave(db,state).then(status=>{
+    if(sequence!==saveSequence) return;
+    if(status.startsWith("Autosave unavailable")) pendingSave="";
+    $("#save-status").textContent=message||status;
+  });
+}
+const icon=id=>`<span class="resource-icon" data-resource="${id}" aria-hidden="true">${resourceIcons[id]}</span>`;
+const cost = values => `<span class="resource-list">${Object.entries(values).map(([id,amount])=>
+  `<span class="resource-amount" data-resource="${id}" title="${Sim.resources[id]}">${icon(id)}
+  <span>${amount}<span class="sr-only"> ${Sim.resources[id]}</span></span></span>`).join("")}</span>`;
+const roomArt={
+  hab:0,farm:1,dome:1,lab:2,fluxLab:2,archive:2,forge:3,synthforge:3,hangar:3,
+  solar:5,refinery:5,mine:6,dock:6,tradepost:6,relay:7,launch:7,embassy:7,gate:7
+};
+function cutaway(type,level,className) {
+  const cell=roomArt[type]??6;
+  return `<span class="${className}" aria-hidden="true"
+    style="--room-image:url('${level>1?"building-cutaways-upgraded.png":"building-cutaways.png"}');--room-x:${cell%2*100}%;--room-y:${Math.floor(cell/2)*100/3}%"></span>`;
+}
+const action = (name,index,label,enabled=true,value="") =>
+  `<button data-action="${name}" data-index="${index}" data-value="${value}" ${enabled?"":"disabled"}>${label}</button>`;
+const setPressed = (selector,property,value) => document.querySelectorAll(selector).forEach(button=>{
+  button.setAttribute("aria-pressed",String(button.dataset[property]===String(value)));
+});
+
+function landscape(id="landscape") {
+  const canvas=document.getElementById(id);
+  const ctx=canvas.getContext("2d");
+  let seed=873;
+  const rand=()=>{
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    return seed/4294967296;
+  };
+  function gradient(y0,y1,stops) {
+    const fill=ctx.createLinearGradient(0,y0,0,y1);
+    stops.forEach(([position,colour])=>fill.addColorStop(position,colour));
+    return fill;
+  }
+  ctx.fillStyle=gradient(0,200,[[0,"#171727"],[.56,"#684858"],[1,"#e49970"]]);
+  ctx.fillRect(0,0,1000,225);
+  for(let i=0;i<165;i++){
+    const x=rand()*1000,y=rand()*158;
+    ctx.fillStyle=`rgba(255,224,202,${(1-y/158)*rand()*.65})`;
+    ctx.fillRect(x,y,rand()*1.7+.3,1);
+  }
+  const glow=ctx.createRadialGradient(785,79,22,785,79,91);
+  glow.addColorStop(0,"#ffc5a97d"); glow.addColorStop(1,"#ffc5a900");
+  ctx.fillStyle=glow; ctx.fillRect(690,0,190,170);
+  ctx.fillStyle=gradient(45,115,[[0,"#ffe2bc"],[1,"#a97476"]]);
+  ctx.beginPath();ctx.arc(785,79,35,0,Math.PI*2);ctx.fill();
+  for(let layer=0;layer<4;layer++){
+    const height=116+layer*16;
+    ctx.fillStyle=["#8a5660","#744653","#57373d","#40292b"][layer];
+    ctx.beginPath();ctx.moveTo(0,height+7);
+    for(let x=0;x<=1000;x+=20){
+      const shape=14*Math.sin(x/79+layer*1.6)+10*Math.sin(x/31+layer*5);
+      ctx.lineTo(x,height+shape+rand()*18);
+    }
+    ctx.lineTo(1000,235);ctx.lineTo(0,235);ctx.fill();
+  }
+  ctx.fillStyle=gradient(175,570,[[0,"#a96249"],[.26,"#704232"],[1,"#3d2929"]]);
+  ctx.beginPath();ctx.moveTo(0,193);
+  for(let x=0;x<=1000;x+=10) ctx.lineTo(x,193+7*Math.sin(x/106)+rand()*3);
+  ctx.lineTo(1000,570);ctx.lineTo(0,570);ctx.fill();
+  for(let i=0;i<5000;i++){
+    const x=rand()*1000, y=204+rand()*366;
+    ctx.fillStyle=i%3?"#d59b7620":"#1c131544";
+    ctx.fillRect(x,y,rand()*7+1,rand()*2+1);
+  }
+  for(let i=0;i<24;i++){
+    const x=rand()*1000,y=218+rand()*350,length=18+rand()*130;
+    ctx.strokeStyle=i%2?"#cf8b6633":"#21171966";
+    ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+length*.4,y-6);ctx.lineTo(x+length,y-4);ctx.stroke();
+  }
+  ctx.fillStyle="#221d22";ctx.fillRect(880,159,5,35);
+  ctx.fillStyle="#db9f79";ctx.fillRect(881,156,3,4);
+  ctx.strokeStyle="#564144";ctx.lineWidth=3;ctx.beginPath();
+  ctx.moveTo(863,188);ctx.lineTo(882,167);ctx.lineTo(903,188);ctx.stroke();
+}
+
+function colony() {
+  const local=Sim.layout(state,selectedSite);
+  const localName=Sim.siteName(selectedSite);
+  const workers=local.flatMap(room=>room?.slots.filter(id=>id!==null)??[]);
+  const buttons=local.map((room,i)=>{
+    const selected=i===selectedRoom;
+    return `<button class="room ${room?"":"empty"}" data-pick-room="${i}" aria-pressed="${selected}" aria-label="Deck ${Math.floor(i/4)+1}, bay ${i%4+1}, ${room?Sim.rooms[room.type].name:"empty"}" data-type="${room?.type||""}">
+      ${room?`${cutaway(room.type,room.level,"room-art")}
+      <b>${Sim.rooms[room.type].name}</b>
+      <small>Lv ${room.level}${room.slots.length?` · <span class="workers" aria-label="${room.slots.filter(id=>id!==null).length} of ${room.slots.length} staffed">${room.slots.map(id=>id===null?"○":"●").join(" ")}</span>`:""}</small>`:"+ Build"}</button>`;
+  }).join("");
+  $("#view").innerHTML=`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
+  ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id))}</button>`).join("")}</div>
+  <div class="scene"><canvas id="landscape" width="1000" height="570" aria-hidden="true"></canvas>
+    <div class="scene-title"><p class="eyebrow">${selectedSite===homeSector?"MAIN SETTLEMENT":selectedSite>=Sim.orbitalSiteBase?
+    Sim.destinations[selectedSite-Sim.orbitalSiteBase].galaxy.toUpperCase()+" GALAXY":"DEVELOPED SECTOR "+(selectedSite+1)}</p><h2>${safe(localName)}</h2></div>
+    <div class="rooms" style="--decks:${local.length/4}">${buttons}</div></div><div class="strip">
+  ${workers.length?`<b>Stationed crew</b> · ${workers.map(id=>safe(Sim.member(state,id).name)+(Sim.away(state,id)?" (away)":"")).join(", ")}`:"No workers stationed here."}
+  <br>Build, upgrade or assign crew in a bay. Settlements share supplies and the crew roster.</div>`;
+  landscape();
+  const room=local[selectedRoom];
+  const location=`<p class="eyebrow">DECK ${Math.floor(selectedRoom/4)+1} / BAY ${selectedRoom%4+1}</p>`;
+  if(!room) {
+    $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite)).map(([type,spec])=>
+      `<div class="card"><h3>${spec.name}</h3>${cutaway(type,1,"room-preview")}<small>${spec.desc||"Produces "+Sim.resources[spec.output]+(spec.input?" · Uses "+cost(spec.input):"")}</small><br>
+      ${action("build",selectedRoom,cost(spec.cost),Sim.canPay(state,spec.cost),type)}</div>`).join("")}</div>`;
+    return;
+  }
+  const spec=Sim.rooms[room.type];
+  const production=Sim.production(state,room,local);
+  const upgrade=Sim.upgradeCost(room);
+  $("#detail").innerHTML=location+`<h2>${spec.name}</h2><p class="muted">Level ${room.level} of 3</p>${cutaway(room.type,room.level,"room-preview")}
+  ${spec.output?`<p><b>${icon(spec.output)} ${production.total} ${Sim.resources[spec.output]}</b> / sol${spec.input?" · Uses "+cost(spec.input):""}</p>`:""}
+  ${spec.beds?`<p>${spec.beds+room.level-1} crew berths</p>`:""}
+  ${room.slots.map((id,slot)=>`<label class="slot"><small>${spec.jobs[slot]} slot</small><select data-slot="${slot}"><option value="">Unassigned</option>
+  ${state.crew.map(person=>{
+    const crew=Sim.member(state,person.id);
+    const other=Sim.allRooms(state).find(candidate=>candidate?.slots.includes(person.id));
+    const label=safe(crew.name)+" · "+safe(crew.job)+(Sim.away(state,person.id)?" (away)":"")+(other && (other!==room || person.id!==id) ? " (moves from "+Sim.rooms[other.type].name+")":"");
+    return `<option value="${person.id}" ${person.id===id?"selected":""}>${label}</option>`;
+  }).join("")}</select></label>`).join("")}
+  ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
+  ${room.type==="hangar"?hangar(selectedRoom):""}
+  ${room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}`;
+}
+
+function hangar(bay) {
+  return `<div class="fleet">${Sim.fleet(state).filter(id=>Math.floor(id/3)===bay).map(id=>{
+    const installed=state.loadouts[id]??[];
+    const busy=Sim.inUse(state,id);
+    return `<section class="card"><h3>Rover ${id+1}</h3><p class="muted">${busy?"On expedition":"Available at base"}</p>
+    ${Object.entries(Sim.modules).map(([key,module])=>{
+      const fitted=installed.includes(key);
+      const slotFree=!installed.some(part=>Sim.modules[part].slot===module.slot);
+      return `<p><b>${module.name}</b><br><small>${module.desc}</small><br>
+      ${fitted?action("remove-module",id,"Scrap module",!busy,key):
+        action("fit",id,"Fit · "+cost(module.cost),!busy&&slotFree&&Sim.canPay(state,module.cost),key)}</p>`;
+    }).join("")}</section>`;
+  }).join("")}</div>`;
+}
+
+const icons={unknown:"?",ice:"❆",ridge:"▲",ruin:"◈",dust:"≋",home:"◉"};
+const missionNames={explore:"Explore",survey:"Survey",outpost:"Develop",core:"Deep core"};
+const stageNames={0:"Uncharted",3:"Explored",1:"Surveyed",2:"Developed"};
+function planet() {
+  const map=Sim.surface(state.seed);
+  const displaySize=camera.size;
+  $("#view").innerHTML=`<div class="pane planet-pane">
+  <header class="map-header"><div><p class="eyebrow">PLANETARY CHART · SEED ${safe(state.seed)}</p><h2>Vesper</h2></div>
+  <div class="map-tools" aria-label="Map controls">
+    <button data-camera="out" aria-label="Zoom out" ${displaySize<=14?"disabled":""}>−</button>
+    <button data-camera="in" aria-label="Zoom in" ${displaySize>=120?"disabled":""}>+</button>
+    <button data-camera="fit">Fit planet</button>
+    <button data-camera="home">Center on Vesper</button>
+  </div></header>
+  <p class="muted">Drag or scroll to pan. Chart a route to the frontier, survey its deposits, then develop a settlement.</p>
+  <div class="planet-viewport" aria-label="Scrollable planetary chart">
+    <div class="planet-world" style="--cell:${displaySize}px;width:${planetWidth*displaySize}px;height:${planetHeight*displaySize}px">
+      <div class="planet-art" id="atlas-art" aria-hidden="true"></div>
+      <canvas id="planet-routes" aria-hidden="true"></canvas>
+      ${map.map((type,i)=>{
+        const status=state.sectors[i], known=status>0, frontier=Sim.canExplore(state,i);
+        const underway=state.missions.some(item=>item.target===i);
+        const label=underway?"Expedition underway":known?Sim.siteName(i)+" · "+stageNames[status]+" · "+Sim.terrain[type]:
+          "Sector "+(i+1)+(frontier?" · Exploration frontier":" · Uncharted");
+        const [x,y]=sectors[i];
+        const pin=underway?"↗":status===2&&i!==homeSector?"⚑":known?icons[type]:frontier?"?":"";
+        return `<button class="planet-tile" style="--col:${x};--row:${y};--glyph:${Math.max(7,Math.min(16,displaySize*.47))}px" data-pick-sector="${i}" data-state="${status}" aria-pressed="${i===selectedSector}" aria-label="${safe(label)}" title="${safe(label)}" tabindex="${i===selectedSector?0:-1}">
+        ${pin?`<span aria-hidden="true">${pin}</span>`:""}</button>`;
+      }).join("")}
+    </div>
+  </div>
+  <div class="map-legend"><span>◉ Main settlement</span><span>? Frontier</span><span>⚑ Developed</span><span>↗ Expedition</span><span>${planetWidth*planetHeight} sectors</span></div>
+  ${state.missions.length?`<section class="mission-list"><h3>Expeditions underway</h3>${state.missions.map(mission=>
+    `<p>${missionNames[mission.goal]} · ${safe(Sim.siteName(mission.target))} · Returns sol ${mission.arrives}<br><small>${mission.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}
+  </div>`;
+  drawAtlas($("#atlas-art"),map,state.sectors,state.seed);
+  const viewport=$(".planet-viewport");
+  viewport.scrollLeft=camera.center[0]*displaySize-viewport.clientWidth/2;
+  viewport.scrollTop=camera.center[1]*displaySize-viewport.clientHeight/2;
+  viewport.addEventListener("scroll",()=>{
+    if(!viewport.isConnected) return;
+    camera.center=[(viewport.scrollLeft+viewport.clientWidth/2)/displaySize,(viewport.scrollTop+viewport.clientHeight/2)/displaySize];
+  });
+  enableMapPan(viewport);
+  const canCore=Sim.canCore(state,selectedSector);
+  const goal=deepTask&&canCore?"core":Sim.missionGoal(state,selectedSector);
+  const plan=Sim.estimate(state,selectedSector,party,transport,goal==="core");
+  const currentRoutes=state.missions.filter(mission=>mission.route).map(mission=>({
+    path:mission.route,
+    progress:(state.sol-mission.departure)/(mission.arrives-mission.departure)
+  }));
+  const planned=plan?.route??Sim.routeTo(state,selectedSector,false,goal==="core")?.path;
+  if(planned&&!state.missions.some(item=>item.target===selectedSector)) currentRoutes.push({path:planned});
+  drawRoutes($("#planet-routes"),currentRoutes);
+  const status=state.sectors[selectedSector];
+  const type=map[selectedSector];
+  const active=state.missions.find(item=>item.target===selectedSector);
+  const resource=Sim.resources[Sim.yields[type]];
+  const output=type==="ice"?4:3;
+  const surveyResult=resource&&type!=="ruin"?`Confirmed deposit. A developed site delivers ${output} ${resource} per sol.`:
+    "Signal ruins confirmed. Development opens building bays here.";
+  const text=status===0?"Terrain and reserves are uncharted.":status===3?"Terrain charted. Survey this sector to confirm deposits and investigate signals.":
+    selectedSector===homeSector?"The main settlement and landing site.":status===1?surveyResult:
+    resource&&type!=="ruin"?`Delivering ${output} ${resource} per sol, plus production from local buildings.`:"Open the settlement to manage buildings and staff.";
+  $("#detail").innerHTML=`<p class="eyebrow">SECTOR ${selectedSector+1} · ${stageNames[status].toUpperCase()}</p>
+  <h2>${status?safe(Sim.siteName(selectedSector)):"Uncharted terrain"}</h2>
+  ${status&&selectedSector!==homeSector?`<p class="muted">${Sim.terrain[type]}</p>`:""}
+  <p>${text}</p>
+  ${canCore?`<div class="operation-options">
+    <button data-operation="surface" aria-pressed="${!deepTask}">Surface</button>
+    <button data-operation="core" aria-pressed="${deepTask}">Recover deep core</button></div>`:""}
+  ${active?`<p>${missionNames[active.goal]} expedition returns on sol ${active.arrives}.</p>`:
+    goal?planner(goal,plan):status!==2?"<p class='muted'>Explore a neighbouring sector to reach this tile.</p>":""}
+  ${status===2?`<p><button data-site="${selectedSector}">Open settlement</button></p>`:""}`;
+}
+
+function enableMapPan(viewport) {
+  let drag;
+  viewport.addEventListener("pointerdown",event=>{
+    if(event.pointerType!=="mouse" || event.button!==0) return;
+    drag={id:event.pointerId,x:event.clientX,y:event.clientY,left:viewport.scrollLeft,top:viewport.scrollTop,moved:false};
+    suppressMapClick=false;
+  });
+  viewport.addEventListener("pointermove",event=>{
+    if(!drag||drag.id!==event.pointerId||!event.buttons) return;
+    const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
+    if(!drag.moved && Math.abs(dx)+Math.abs(dy)<7) return;
+    if(!drag.moved) viewport.setPointerCapture(event.pointerId);
+    drag.moved=true;
+    suppressMapClick=true;
+    viewport.classList.add("is-panning");
+    viewport.scrollLeft=drag.left-dx;
+    viewport.scrollTop=drag.top-dy;
+  });
+  function reset(){
+    drag=undefined;
+    viewport.classList.remove("is-panning");
+  }
+  viewport.addEventListener("pointerup",reset);
+  viewport.addEventListener("pointercancel",reset);
+}
+
+function planner(goal,plan) {
+  const availableFleet=Sim.fleet(state).filter(id=>!Sim.inUse(state,id));
+  const availableCrew=state.crew.filter(person=>!Sim.away(state,person.id));
+  const teamSlots=2+2*transport.length;
+  const labels={explore:"Chart terrain",survey:"Confirm deposits",outpost:"Establish settlement",core:"Recover the resonant core beneath these ruins"};
+  return `<section class="expedition"><h3>${missionNames[goal]} expedition</h3>
+    <p class="muted">${labels[goal]}. Crew return to their assigned rooms after the trip.</p>
+    <fieldset><legend>Team · ${party.length}/${teamSlots}</legend>
+      ${availableCrew.map(({id})=>{
+        const person=Sim.member(state,id);
+        return `<label><input type="checkbox" data-team="${id}" ${party.includes(id)?"checked":party.length>=teamSlots?"disabled":""}> <span>${safe(person.name)} · ${safe(person.job)}</span></label>`;
+      }).join("")||"<p>No crew available.</p>"}</fieldset>
+    <fieldset><legend>Transport</legend><p class="muted">${state.missions.some(mission=>!mission.fleet.length)?"Foot team already deployed.":"Travel on foot or select available rovers."}</p>
+      ${availableFleet.map(id=>`<label><input type="checkbox" data-rover="${id}" ${transport.includes(id)?"checked":transport.length>=party.length?"disabled":""}>
+      <span>Rover ${id+1}${state.loadouts[id]?.length?" · "+state.loadouts[id].map(part=>Sim.modules[part].name).join(", "):""}</span></label>`).join("")||"<p>No idle rovers. Build a Transport Hangar at Vesper to add one.</p>"}</fieldset>
+    <p class="muted">Scouts speed up exploration, Analysts speed up surveys, and Miners speed up development. Tracks help on ice and ridges.</p>
+    ${plan?`<p><b>${plan.duration} ${plan.duration===1?"sol":"sols"}</b> · Returns sol ${state.sol+plan.duration}<br>
+    From ${safe(Sim.siteName(plan.route[0]))} · ${plan.distance} tile${plan.distance===1?"":"s"}<br>${cost(plan.supplies)}${Object.keys(plan.bonus).length?"<br>Expected samples · "+cost(plan.bonus):""}</p>`:
+      "<p>Choose an available team and transport to estimate the trip.</p>"}
+    <p>${action("launch",selectedSector,"Dispatch expedition",plan&&Sim.canPay(state,plan.supplies))}</p></section>`;
+}
+
+function leaderView() {
+  const briefs=Sim.dialogue(state);
+  const government=state.government;
+  const commander=Sim.member(state,government.leader);
+  const portrait=portraitStyle(government.leader,state.seed,commander.kind);
+  const electionBrief=briefs.find(brief=>brief.id==="command-"+government.events[0]?.sol && state.leader[brief.id]===undefined);
+  const selected=briefs.find(brief=>brief.id===selectedBrief)??electionBrief??briefs.findLast(brief=>state.leader[brief.id]===undefined)??briefs.at(-1);
+  const event=government.events.find(event=>selected.id==="command-"+event.sol);
+  const speaker=event?Sim.member(state,event.leader).name:
+    selected.id.startsWith("month-")?"Monthly command report":"Mara Vale · Founder’s journal";
+  const distress=100-government.happiness;
+  const cooldown=government.lastRelief>0?Math.max(0,government.lastRelief+28-state.sol):0;
+  $("#view").innerHTML=`<div class="pane"><div class="dossier-head"><span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+    <div><p class="eyebrow">VESPER COMMAND</p><h2>Commander ${safe(commander.name)}</h2><p class="muted">Month ${Math.floor((state.sol-1)/28)+1} · Sol ${state.sol}</p></div></div>
+    <section class="civic-panel"><header><h3>Colony morale</h3><span><b>${government.happiness}% happy</b> · ${distress}% distress</span></header>
+      <meter min="0" max="100" low="26" high="55" optimum="100" value="${government.happiness}" aria-label="Colony happiness"></meter>
+      <p>Annual election on sol <b>${government.nextElection}</b>. At 55% happiness or above, the incumbent keeps their mandate.</p>
+      ${government.distressSols?`<p class="bad">Severe distress for ${government.distressSols} consecutive sols.</p>`:""}
+      <p class="muted">${Sim.moraleDrivers(state).filter(driver=>driver.delta).map(driver=>driver.label).join(" · ")||"Morale is stable unless the colony has to ration supplies."}</p>
+      <p>${action("relief",0,"Communal meal · "+cost(Sim.reliefCost),!cooldown&&government.happiness<100&&Sim.canPay(state,Sim.reliefCost))}
+      ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
+    </section>
+    <div class="dialogue"><p class="eyebrow">${safe(speaker)}</p><h3>${safe(selected.title)}</h3><blockquote>${safe(selected.line)}</blockquote>
+    ${state.leader[selected.id]===undefined?`<div class="dialogue-options">${selected.options.map((option,i)=>
+      action("leader",briefs.indexOf(selected),safe(option),true,String(i))).join("")}</div>`:
+      `<div class="dialogue-reply"><p class="muted">You · ${safe(selected.options[state.leader[selected.id]])}</p><blockquote>${safe(selected.replies[state.leader[selected.id]])}</blockquote></div>`}
+    </div></div>`;
+  $("#detail").innerHTML=`<h2>Command archive</h2><p class="muted">Briefings open at story milestones, after leadership votes, and each 28-sol month.</p>
+    ${government.events.length?`<ol class="leadership-history">${government.events.slice(0,4).map(event=>
+      `<li>Sol ${event.sol} · ${event.type==="recall"?"Recall":"Election"}<br><b>${safe(Sim.member(state,event.leader).name)}</b>
+       ${event.leader===event.previous?"retained command":"took command"} · ${event.happiness}% happiness</li>`).join("")}</ol>`:""}
+    <div class="briefings">${briefs.map(brief=>`<button data-brief="${brief.id}" aria-pressed="${brief===selected}">${safe(brief.title)}${state.leader[brief.id]===undefined?" · New":""}</button>`).join("")}</div>`;
+}
+
+function tradeView() {
+  const tech=state.tech.includes("tradeRoutes");
+  const open=Sim.tradeOpen(state);
+  const visitors=Sim.visitors(state.sol);
+  const next=(Sim.marketWindow(state.sol)+1)*Sim.marketPeriod+1;
+  $("#view").innerHTML=`<div class="pane exchange"><p class="eyebrow">VESPER EXCHANGE</p><h2>Trade</h2>
+    ${!tech?`<p>Research <b>Market logistics</b> in the Industrial library to unlock Trade Posts.</p>
+      <p><button data-tech="tradeRoutes">Open research volume</button></p>`:!open?
+      "<p>Build a Trade Post and staff an Empath or Scout slot to open the exchange.</p>":
+      `<p>Sell resources for Galactic Coin, then spend it with any visiting trader. Quotes and allotments reset on sol ${next}.</p>
+      <div class="vendors">${visitors.map(id=>vendor(id)).join("")}</div>`}
+    </div>`;
+  $("#detail").innerHTML=`<h2>Galactic Coin</h2><p>${cost({coin:state.resources.coin})} in the treasury.</p>
+  <p class="muted">Each trader sets their own purchase and sale prices. Coin carries over when ships leave.</p>`;
+}
+
+function vendor(id) {
+  const trader=Sim.traders[id];
+  const goods=[...new Set([...trader.sells,...trader.buys])];
+  const offer=(resource,side)=>{
+    const quote=Sim.tradeQuote(state,id,resource,side);
+    if(!quote) return "<span class='muted'>—</span>";
+    const lot=Math.min(Sim.marketLot,quote.remaining);
+    const willing=lot>0&&(side==="buy"?state.resources.coin>=quote.price*lot:state.resources[resource]>=lot);
+    const one=quote.remaining>0&&(side==="buy"?state.resources.coin>=quote.price:state.resources[resource]>=1);
+    const order=(amount,allowed)=>`<button data-deal="${side}" data-trader="${id}" data-commodity="${resource}" data-quantity="${amount}" ${allowed?"":"disabled"}
+      aria-label="${side==="buy"?"Buy":"Sell"} ${amount} ${Sim.resources[resource]} for ${quote.price*amount} Galactic Coin">${amount}</button>`;
+    return `<span class="trade-quote">${cost({coin:quote.price})}<small> each · ${quote.remaining} left</small></span>
+      <div class="trade-lots">${order(1,one)}${lot>1?order(lot,willing):""}</div>`;
+  };
+  return `<section class="vendor"><p class="eyebrow">${trader.from.toUpperCase()}</p><h3>${trader.name}</h3><p class="muted">${trader.note}</p>
+    <table><thead><tr><th scope="col">Resource</th><th scope="col">Buy</th><th scope="col">Sell</th></tr></thead><tbody>
+    ${goods.filter(resource=>Sim.tradeQuote(state,id,resource,"buy")||Sim.tradeQuote(state,id,resource,"sell")).map(resource=>
+      `<tr><th scope="row">${icon(resource)} ${Sim.resources[resource]}</th><td>${offer(resource,"buy")}</td><td>${offer(resource,"sell")}</td></tr>`).join("")}
+    </tbody></table></section>`;
+}
+
+function crewView() {
+  renderCrew($("#view"),$("#detail"),{state,selected:selectedCrew});
+}
+
+function setView(view) {
+  if(currentView==="crew" && view!=="crew") leaveCrew();
+  currentView=view;
+}
+
+function toggleGuide(button) {
+  const guide=document.getElementById(button.getAttribute("aria-controls"));
+  guide.hidden=!guide.hidden;
+  button.setAttribute("aria-expanded",String(!guide.hidden));
+}
+const checkList=items=>`<ul class="requirements">${items.map(({label,ok})=>
+  `<li class="${ok?"good":"muted"}">${ok?"✓":"○"} ${safe(label)}</li>`).join("")}</ul>`;
+
+function research() {
+  const age=researchEpoch??state.epoch;
+  const byAge=Sim.technologies.filter(tech=>tech.epoch===age);
+  const chosen=byAge.find(tech=>tech.id===researchFocus)??byAge.find(tech=>!state.tech.includes(tech.id))??byAge[0];
+  $("#view").innerHTML=library(state,age,chosen,action,cost);
+  const gate=Sim.gates[state.epoch];
+  const gateItems=Sim.gateRequirements(state);
+  const gatePanel=gate?`<section class="campaign-objective"><p class="eyebrow">NEXT EPOCH</p><h2>${Sim.epochs[state.epoch+1]}</h2><p>${gate.desc}</p>
+    ${state.epoch===1?"<p>Build and staff a Forge to produce Alloy.</p>":""}${checkList(gateItems)}
+    <p>${cost(gate.cost)}</p><p>${action("advance",0,"Advance to "+Sim.epochs[state.epoch+1],gateItems.every(req=>req.ok)&&Sim.canPay(state,gate.cost))}</p></section>`:"";
+  const firstContact=state.epoch===2?`<section class="campaign-objective"><p class="eyebrow">STORY MILESTONE</p><h2>First Contact</h2>
+    ${state.complete?"<p>Something beneath the basin answered. You can now turn the signal into an orbital programme.</p>":
+    `${checkList([{label:"Recover a core at a surveyed ruin via Deep access",ok:state.campaign.core},
+      {label:"Staff a Relay with a Resonant colonist",ok:Sim.contactReady(state)}])}
+      <p>${cost(Sim.goal)}</p><p>${action("complete",0,"Broadcast",state.campaign.core&&Sim.contactReady(state)&&Sim.canPay(state,Sim.goal))}</p>`}</section>`:"";
+  $("#detail").innerHTML=`${firstContact}${gatePanel}${state.epoch===5?concordPanel():""}`;
+}
+
+function concordPanel() {
+  const items=Sim.concordRequirements(state);
+  return `<section class="campaign-objective"><p class="eyebrow">CAMPAIGN OBJECTIVE</p><h2>The Meridian Concord</h2>
+    ${state.campaign.concord?"<p class='good'>Ratified. Ports in Meridian, Cinder and Lyra share trade and representation. You can keep expanding the network.</p>":
+    `${checkList(items)}<p>${cost(Sim.concordCost)}</p><p>${action("concord",0,"Ratify Concord",items.every(item=>item.ok)&&Sim.canPay(state,Sim.concordCost))}</p>`}</section>`;
+}
+
+function starView() {
+  const chart=Sim.destinations;
+  const selected=chart[destinationFocus];
+  const status=state.campaign.status[destinationFocus]??0;
+  const inFlight=state.campaign.flights.find(flight=>flight.destination===destinationFocus);
+  const plan=Sim.flightPlan(state,destinationFocus,flightCrew);
+  $("#view").innerHTML=`<div class="pane"><p class="eyebrow">VESPER NAVIGATION NETWORK</p><h2>Star chart</h2>
+  <p class="muted">Survey a destination, establish a settlement, and connect it to the network. Space crews are away until their ship returns.</p>
+  <div class="star-chart"><canvas id="star-routes" width="1000" height="610" aria-hidden="true"></canvas>
+    <span class="star-region" style="--x:32%;--y:6%">MERIDIAN GALAXY</span>
+    <span class="star-region" style="--x:76%;--y:43%">CINDER</span>
+    <span class="star-region" style="--x:76%;--y:54%">LYRA</span>
+    ${chart.map((destination,id)=>{
+      const landed=state.campaign.status[id];
+      const underway=state.campaign.flights.some(flight=>flight.destination===id);
+      return `<button class="star-destination" style="--x:${destination.x}%;--y:${destination.y}%" data-destination="${id}" data-level="${landed??0}"
+        aria-pressed="${id===destinationFocus}" aria-label="${destination.name}, ${underway?"in flight":landed===2?"settled":landed?"surveyed":state.epoch<destination.epoch?"locked":"uncharted"}">
+        <b aria-hidden="true">${underway?"↗":landed===2?"◉":landed?"◆":state.epoch<destination.epoch?"○":"✦"}</b><span>${destination.name}</span></button>`;
+    }).join("")}</div>
+  ${state.campaign.flights.length?`<section class="mission-list"><h3>Ships underway</h3>${state.campaign.flights.map(flight=>
+    `<p>${chart[flight.destination].name} · ${flight.goal==="settle"?"Settlement":"Survey"} · Returns sol ${flight.arrives}
+      <br><small>${flight.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}</div>`;
+  drawStars();
+  const charter=state.campaign.charters[destinationFocus];
+  $("#detail").innerHTML=`<p class="eyebrow">${selected.galaxy.toUpperCase()} GALAXY / ${selected.system.toUpperCase()} SYSTEM</p>
+  <h2>${selected.name}</h2><p>${selected.desc}</p>
+  ${inFlight?`<p>Ship returning on sol ${inFlight.arrives}.</p>`:state.epoch<selected.epoch?
+    `<p>Routes open in the ${Sim.epochs[selected.epoch]} epoch.</p>`:status===2?
+    `<p>Network contribution · ${cost(selected.yield)} per sol.</p>
+    <p><button data-site="${Sim.orbitalSiteBase+destinationFocus}">Open settlement</button></p>
+    ${charter?`<p class="good">Charter · ${Sim.charters[charter].label}</p>`:state.tech.includes("compacts")?
+      `<section class="campaign-objective"><h3>Adopt a charter</h3><p class="muted">Each charter is permanent.</p>
+      ${Object.entries(Sim.charters).map(([id,item])=>`<p>${action("charter",destinationFocus,item.label,true,id)}<br>
+      <small>${cost(item.yield)} per sol${item.beds?" · +"+item.beds+" berths":""}</small></p>`).join("")}</section>`:
+      "<p class='muted'>Research Colonial compacts to adopt a charter.</p>"}`:
+    `<p class="muted">${status?"Survey complete. This settlement would deliver "+cost(selected.yield)+" per sol.":"Survey to confirm the approach for a settlement ship."}</p>
+    ${flightPlanner(plan,selected,status)}`}
+  ${state.epoch===5?concordPanel():""}`;
+}
+
+function flightPlanner(plan,selected,status) {
+  const crew=state.crew.filter(person=>!Sim.away(state,person.id));
+  const facility=selected.epoch===5?"a Transit Gate":selected.epoch===4?"an Orbital Dock":"a Launch Complex or Orbital Dock";
+  return `<section class="expedition">
+    <h3>${status?"Settlement flight":"Survey flight"}</h3>
+    <p class="muted">Keep a staff member at ${facility} for dispatch.</p>
+    <fieldset><legend>Flight crew · ${flightCrew.length}/3</legend>
+     ${crew.map(({id})=>{const person=Sim.member(state,id);return `<label><input type="checkbox" data-flight-crew="${id}" ${flightCrew.includes(id)?"checked":flightCrew.length===3?"disabled":""}>
+       <span>${safe(person.name)} · ${safe(person.job)}</span></label>`;}).join("")||"<p>No crew available.</p>"}</fieldset>
+     ${plan?`<p><b>${plan.duration} sols</b> · Returns sol ${state.sol+plan.duration}<br>${cost(plan.supplies)}</p>`:
+       "<p class='muted'>Select crew and keep an eligible staffed facility available to calculate departure supplies.</p>"}
+     <p>${action("flight",destinationFocus,"Launch ship",plan&&Sim.canPay(state,plan.supplies))}</p>
+  </section>`;
+}
+
+function drawStars() {
+  const canvas=$("#star-routes"),ctx=canvas.getContext("2d");
+  let seed=91091;
+  const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+  for(let i=0;i<510;i++){
+    const x=random()*canvas.width,y=random()*canvas.height,r=1+random()*1.7;
+    ctx.fillStyle=`rgba(225,237,255,${random()*.55+.08})`;
+    ctx.fillRect(x,y,r,r);
+  }
+  const origin={x:5,y:49};
+  const point=destination=>[destination.x*canvas.width/100,destination.y*canvas.height/100];
+  const parents=[origin,origin,origin,Sim.destinations[0],Sim.destinations[0],Sim.destinations[2],Sim.destinations[4],Sim.destinations[6],Sim.destinations[4],Sim.destinations[8]];
+  Sim.destinations.forEach((destination,id)=>{
+    const from=point(parents[id]), to=point(destination);
+    const flight=state.campaign.flights.find(item=>item.destination===id);
+    ctx.beginPath();ctx.moveTo(...from);ctx.lineTo(...to);
+    ctx.strokeStyle=state.campaign.status[id]===2?"#7ed4b7":flight?"#ffd49f":"#627b9377";
+    ctx.setLineDash(flight?[6,6]:[]);
+    ctx.lineWidth=2;ctx.stroke();
+    if(flight){
+      const frac=(state.sol-flight.departure)/(flight.arrives-flight.departure);
+      ctx.beginPath();ctx.arc(from[0]+(to[0]-from[0])*frac,from[1]+(to[1]-from[1])*frac,6,0,Math.PI*2);
+      ctx.fillStyle="#ffdea9";ctx.fill();
+    }
+  });
+  const [x,y]=point(origin);
+  ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.fillStyle="#ffbb85";ctx.fill();
+}
+
+function render() {
+  const focused=document.activeElement;
+  const identity=focused?.matches("button")&&Object.entries(focused.dataset);
+  setPressed("[data-view]","view",currentView);
+  setPressed("[data-speed]","speed",speed);
+  $("#clock").textContent=`Sol ${String(state.sol).padStart(2,"0")} · ${Sim.epochs[state.epoch]} · ${state.difficulty==="easy"?"Easy":"Standard"} · ${speed?speed+"×":"Paused"}`;
+  const forecast=structuredClone(state);
+  const shortages=Sim.tick(forecast,true);
+  $("#stocks").innerHTML=Object.entries(Sim.resources)
+    .filter(([id])=>id==="fuel"?state.epoch>=2:id==="flux"?state.epoch>=4:id==="coin"?state.tech.includes("tradeRoutes")||state.resources.coin>0:true)
+    .map(([id,label])=>{
+    const delta=forecast.resources[id]-state.resources[id];
+    return `<div class="stock"><span>${icon(id)} ${label}</span><strong>${state.resources[id]}</strong>
+    <small class="${shortages.includes(id)||delta<0?"bad":delta>0?"good":""}">${shortages.includes(id)?"Shortage":(delta>0?"+":"")+delta+" / sol"}</small></div>`;
+  }).join("")+`<button class="stock morale-chip" data-view="leader"><span>Happiness</span><strong>${state.government.happiness}%</strong>
+    <small>${100-state.government.happiness}% distress</small></button>`;
+  ({colony,map:planet,crew:crewView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  $("#log").innerHTML=state.log.slice(0,7).map(entry=>`<li><b>Sol ${entry.sol}</b> · ${safe(entry.text)}</li>`).join("");
+  if(identity?.length && !focused.isConnected) {
+    const replacement=Array.from(document.querySelectorAll("button")).find(button=>identity.every(([attr,value])=>button.dataset[attr]===value));
+    if(replacement && !replacement.disabled) replacement.focus({preventScroll:true});
+  }
+  save();
+}
+
+document.addEventListener("click",event=>{
+  const button=event.target.closest("button");
+  if(!button || button.disabled) return;
+  const {view,speed:newSpeed,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
+  if(button.hasAttribute("data-difficulty-open")) {openDifficulty();return;}
+  if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
+  if(button.id==="enter") {
+    if(!started){Sim.setDifficulty(state,startDifficulty);started=true;}
+    $("#landing").hidden=true;
+    $("#game-shell").hidden=false;
+    render();
+    $("[data-view='"+currentView+"']").focus();
+    return;
+  }
+  if(button.id==="return-landing") {
+    speed=0;elapsed=0;
+    $("#landing").hidden=false;
+    $("#game-shell").hidden=true;
+    $("#enter").textContent="Return to colony";
+    $("#enter").focus();
+    return;
+  }
+  if(view) {setView(view);if(view==="leader") selectedBrief="";}
+  else if(newSpeed!==undefined) {speed=Number(newSpeed);elapsed=0;}
+  else if(pickRoom!==undefined) selectedRoom=Number(pickRoom);
+  else if(pickSector!==undefined) {
+    if(suppressMapClick && event.detail>0) {suppressMapClick=false;return;}
+    suppressMapClick=false;
+    selectedSector=Number(pickSector);party=[];transport=[];deepTask=false;
+  } else if(site!==undefined) {
+    selectedSite=Number(site);selectedRoom=0;setView("colony");
+  } else if(cameraAction) {
+    suppressMapClick=false;
+    if(cameraAction==="home"){
+      camera.size=76;camera.center=[...homeCenter];selectedSector=homeSector;party=[];transport=[];
+    } else if(cameraAction==="fit") {
+      const viewport=$(".planet-viewport");
+      camera.size=Math.min(viewport.clientWidth/planetWidth,viewport.clientHeight/planetHeight);
+      camera.center=[planetWidth/2,planetHeight/2];
+    } else camera.size=Math.max(Math.min(14,camera.size),Math.min(120,camera.size*(cameraAction==="in"?1.25:.8)));
+  }
+  else if(pickCrew!==undefined) selectedCrew=Number(pickCrew);
+  else if(brief!==undefined) selectedBrief=brief;
+  else if(era!==undefined) {researchEpoch=Number(era);researchFocus="";}
+  else if(tech!==undefined) {
+    setView("research");
+    researchFocus=tech;
+    researchEpoch=Sim.technologies.find(item=>item.id===tech).epoch;
+  }
+  else if(deal!==undefined) Sim.trade(state,Number(trader),commodity,deal,Number(quantity));
+  else if(destination!==undefined) {destinationFocus=Number(destination);flightCrew=[];}
+  else if(operation!==undefined) {deepTask=operation==="core";party=[];transport=[];}
+  else if(name==="launch") {
+    if(Sim.dispatch(state,Number(index),party,transport,deepTask)) {party=[];transport=[];deepTask=false;}
+  } else if(name==="flight") {
+    if(Sim.launchFlight(state,Number(index),flightCrew)) flightCrew=[];
+  } else if(name==="request-recruit") {
+    Sim.requestRecruit(state,$("#recruit-role").value,$("#recruit-origin").value);
+  } else if(name==="advance") {
+    if(Sim.act(state,name,0)) {researchEpoch=null;researchFocus="";}
+  } else if(name==="leader") {
+    selectedBrief=Sim.dialogue(state)[Number(index)].id;
+    Sim.act(state,name,Number(index),Number(value));
+  } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
+  else if(button.id==="step") {Sim.tick(state); elapsed=0;}
+  else if(button.id==="restart") {
+    if(!confirm("Replace this colony with a new one? Export your current save to keep a copy.")) return;
+    const input=prompt("Enter a map seed, or leave blank for a random map.","");
+    if(input===null) return;
+    state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
+    party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];
+    setView("colony"); selectedRoom=2;selectedSector=13;selectedCrew=0;speed=0;elapsed=0;message="";
+  } else if(button.id==="export") {
+    const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
+    const link=document.createElement("a");
+    link.href=url;link.download="red-meridian-sol-"+state.sol+".json";link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    return;
+  } else if(button.id==="import") {$("#save-file").click();return;}
+  else return;
+  render();
+});
+
+document.addEventListener("keydown",event=>{
+  const tile=event.target.closest("[data-pick-sector]");
+  const shifts={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]};
+  if(!tile || !Object.hasOwn(shifts,event.key)) return;
+  event.preventDefault();
+  const [dx,dy]=shifts[event.key];
+  const [x,y]=sectors[Number(tile.dataset.pickSector)];
+  const next=sectorAt(x+dx,y+dy);
+  if(next===undefined) return;
+  suppressMapClick=false;
+  $(`[data-pick-sector="${next}"]`).click();
+  $(`[data-pick-sector="${next}"]`).focus({preventScroll:true});
+  $(`[data-pick-sector="${next}"]`).scrollIntoView({block:"nearest",inline:"nearest"});
+});
+
+document.addEventListener("change",async event=>{
+  const {target}=event;
+  if(target.matches("[data-flight-crew]")) {
+    const id=Number(target.dataset.flightCrew);
+    flightCrew=target.checked?[...flightCrew,id]:flightCrew.filter(member=>member!==id);
+    render();
+    $(`[data-flight-crew="${id}"]`)?.focus({preventScroll:true});
+  } else if(target.matches("[data-team],[data-rover]")) {
+    if(target.dataset.team!==undefined) {
+      const id=Number(target.dataset.team);
+      party=target.checked?[...party,id]:party.filter(member=>member!==id);
+      transport=transport.slice(0,party.length);
+    } else {
+      const id=Number(target.dataset.rover);
+      transport=target.checked?[...transport,id]:transport.filter(rover=>rover!==id);
+      party=party.slice(0,2+transport.length*2);
+    }
+    const selector=target.dataset.team!==undefined?`[data-team="${target.dataset.team}"]`:`[data-rover="${target.dataset.rover}"]`;
+    render();
+    $(selector)?.focus({preventScroll:true});
+  } else if(target.matches("[data-slot]")) {
+    Sim.act(state,"assign",selectedRoom,{slot:Number(target.dataset.slot),id:target.value===""?null:Number(target.value)},selectedSite);
+    const slot=target.dataset.slot;
+    render();
+    $(`[data-slot="${slot}"]`)?.focus({preventScroll:true});
+  } else if(target.id==="save-file" && target.files.length) {
+    try {
+      const file=target.files[0];
+      if(file.size>2000000) throw Error();
+      const data=decode(JSON.parse(await file.text()));
+      if(!data) throw Error();
+      if(confirm("Replace the current colony with this save?")) {
+        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];speed=0;elapsed=0;setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
+      }
+    } catch {message="Import failed. Choose a valid Red Meridian save.";}
+    target.value="";
+    render();
+  }
+});
+
+function initTitleMusic() {
+  const track=$("#title-music");
+  const button=$("#title-music-toggle");
+  const status=$("#title-music-status");
+  let enabled=false;
+  let attempt=0;
+  track.volume=.35;
+
+  function stop() {
+    attempt++;
+    track.pause();
+    button.setAttribute("aria-pressed","false");
+  }
+
+  async function play() {
+    const current=++attempt;
+    status.hidden=true;
+    try {
+      await track.play();
+      if(current===attempt) button.setAttribute("aria-pressed","true");
+    } catch {
+      if(current!==attempt) return;
+      enabled=false;
+      stop();
+      status.textContent="Title track unavailable. Add title-theme.mp3 beside index.html and reload.";
+      status.hidden=false;
+    }
+  }
+
+  button.addEventListener("click",()=>{
+    enabled=!enabled;
+    if(enabled) void play();
+    else stop();
+  });
+  $("#enter").addEventListener("click",stop);
+  $("#return-landing").addEventListener("click",()=>{
+    if(enabled) void play();
+  });
+}
+
+function syncDifficulty() {
+  const mode=started?state.difficulty:startDifficulty;
+  document.querySelectorAll("[data-difficulty-open]").forEach(button=>{
+    button.textContent="Difficulty · "+(mode==="easy"?"Easy":"Standard");
+  });
+}
+
+function openDifficulty() {
+  const mode=started?state.difficulty:startDifficulty;
+  $("#difficulty-form").elements.difficulty.value=mode;
+  $("#difficulty-supplies").innerHTML=cost(Sim.easySupplies);
+  $("#difficulty-note").textContent=state.aidReceived?"This colony has already received its supply drop.":
+    Sim.canReceiveAid(state)?"Easy can deliver these supplies to this colony once.":
+    "Supply drops are available during Pioneer and Industrial.";
+  $("#difficulty-dialog").showModal();
+}
+
+function init() {
+  initTitleMusic();
+  const enter=$("#enter");
+  $("#difficulty-cancel").addEventListener("click",()=>$("#difficulty-dialog").close());
+  $("#difficulty-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    const mode=new FormData(event.currentTarget).get("difficulty");
+    if(started) {
+      Sim.setDifficulty(state,mode);
+      if(!$("#game-shell").hidden) render();else save();
+    } else startDifficulty=mode;
+    syncDifficulty();
+    $("#difficulty-dialog").close();
+  });
+  enter.disabled=true;
+  const difficultyButton=$("#landing [data-difficulty-open]");
+  difficultyButton.disabled=true;
+  landscape("landing-art");
+  $("#briefing").innerHTML=timeGuide;
+  $("#game-time-guide").innerHTML=timeGuide;
+  const saveTimeout=new Promise(resolve=>setTimeout(resolve,2000));
+  Promise.race([openSave,saveTimeout]).then(async connection=>{
+    db=connection;
+    const saved=await restore(db);
+    if(saved) {
+      state=saved;
+      started=true;
+      enter.textContent="Continue · Sol "+state.sol;
+    }
+    enter.disabled=false;
+    difficultyButton.disabled=false;
+    syncDifficulty();
+  });
+  setInterval(()=>{
+    if(!speed || document.hidden || !$("#landing").hidden || $("#difficulty-dialog").open || document.activeElement?.matches("[data-slot],[data-team],[data-rover],[data-flight-crew]")) return;
+    elapsed+=speed*250;
+    if(elapsed>=8000) {elapsed-=8000;Sim.tick(state);render();}
+  },250);
+}
+init();
+

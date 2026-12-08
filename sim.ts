@@ -1,0 +1,798 @@
+import {electionInterval, reliefCost, foundingGovernment, marketWindow, marketPeriod, marketLot, marketLimit, traders, visitors, quote, type Government, type Market} from "./civil.ts";
+import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks} from "./world.ts";
+
+import {epochs as eras, technologies, gates, destinations, orbitalSiteBase, charters, campaignBriefs, type Stocks, type Technology} from "./campaign.ts";
+
+type Difficulty = "standard"|"easy";
+
+type MissionGoal = "explore"|"survey"|"outpost"|"core";
+type Charter=keyof typeof charters;
+type Flight={destination:number; crew:number[]; departure:number; arrives:number; goal:"survey"|"settle"; bonus:number};
+type Campaign={core:boolean; concord:boolean; flights:Flight[]; status:Record<number,1|2>; charters:Record<number,Charter>};
+const newCampaign=():Campaign=>({core:false,concord:false,flights:[],status:{},charters:{}});
+type Mission = {target:number; crew:number[]; fleet:number[]; arrives:number; goal:MissionGoal; bonus:Stocks; route?:number[]; departure?:number};
+type Loadout = Record<number,string[]>;
+const modules: Record<string,{name:string; desc:string; cost:Stocks; slot:string}>={
+  tracks:{name:"Terrain tracks",desc:"Remove the travel penalty on charted ice and ridges.",cost:{ore:8,alloy:2},slot:"chassis"},
+  sonar:{name:"Ground sonar",desc:"Collect 4 Science while surveying.",cost:{ore:4,alloy:3},slot:"instrument"},
+  drill:{name:"Core drill",desc:"Recover 6 Ore samples while surveying.",cost:{ore:10,alloy:3},slot:"instrument"},
+  drone:{name:"Survey drones",desc:"Shorten fieldwork by one sol.",cost:{power:5,alloy:3},slot:"support"}
+};
+
+type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:string; output?:string; base?:number; input?:Stocks; epoch?:number; tech?:string; orbit?:"only"|"never"};
+type Room = {type:string; level:number; slots:(number|null)[]};
+type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number};
+type Person = {id:number; xp:number; ascended:boolean};
+type Assignment = {slot:number; id:number|null};
+type RecruitmentRequest={job:string; kind:string; due:number};
+export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
+  seed:string; recruitment:{cycle:number;nextId:number; offers:(Settler & {id:number; priorityUntil?:number})[];request?:RecruitmentRequest}; generated:Record<number,Settler>; missions:Mission[]; loadouts:Loadout; leader:Record<string,number>; firstReturn:boolean; crew:Person[]; sectors:number[]; tech:string[]; complete:boolean; conversations:Record<number,number>; log:{sol:number;text:string}[]};
+"use strict";
+
+export const Sim = (() => {
+  const resources: Record<string,string> = {ore:"Ore", ice:"Ice", food:"Food", power:"Power", science:"Science", alloy:"Alloy", relic:"Relics", fuel:"Fuel", flux:"Flux", coin:"Galactic Coin"};
+  const epochs=eras.map(era=>era.name);
+  const easySupplies:Stocks={ore:18,ice:18,food:24,power:20,alloy:10};
+  const classes = ["Engineer", "Miner", "Grower", "Analyst", "Scout", "Empath"];
+  const species = {
+    Human: "Learns 2 XP per work sol",
+    Cyborg: "+1 in Mines, Solar Arrays and Forges",
+    Synth: "+1 in Labs, Forges and Relays",
+    Vesperan: "+1 when working with a partner",
+    Resonant: "+2 in Relays and Domes"
+  };
+  const rooms: Record<string, RoomSpec> = {
+    hab: {name:"Habitat", cost:{alloy:5}, beds:3, jobs:[], desc:"Adds three crew berths."},
+    solar: {name:"Solar Array", cost:{alloy:4}, jobs:["Engineer","Analyst"], output:"power", base:4},
+    mine: {name:"Mine", cost:{alloy:4}, jobs:["Miner","Engineer"], output:"ore", base:2, input:{power:1}},
+    farm: {name:"Hydroponics", cost:{alloy:4}, jobs:["Grower","Engineer"], output:"food", base:2, input:{ice:1,power:1}},
+    lab: {name:"Lab", cost:{alloy:5}, jobs:["Analyst","Scout"], output:"science", base:1, input:{power:1}},
+    forge: {name:"Forge", cost:{ore:12,power:4}, jobs:["Engineer","Miner"], output:"alloy", base:1, input:{ore:3,power:2}, epoch:1},
+    hangar: {name:"Transport Hangar", cost:{ore:12,alloy:4}, jobs:[], desc:"Houses one rover per level. Fit modules from the hangar panel."},
+    dome: {name:"Garden Dome", cost:{alloy:8,ore:6}, jobs:["Grower","Empath"], output:"food", base:5, input:{ice:1,power:2}, beds:2, epoch:1},
+    tradepost: {name:"Trade Post",cost:{ore:10,alloy:4},jobs:["Empath","Scout"],desc:"Staff to open the exchange to visiting traders.",epoch:1,tech:"tradeRoutes"},
+    relay: {name:"Resonance Relay", cost:{alloy:9,ore:8}, jobs:["Analyst","Empath"], output:"science", base:5, input:{power:3}, epoch:2},
+    refinery: {name:"Propellant Refinery",cost:{alloy:7,ore:8},jobs:["Engineer","Grower"],output:"fuel",base:3,input:{ice:3,power:4},epoch:2,tech:"propellant"},
+    launch: {name:"Launch Complex",cost:{alloy:14,ore:12},jobs:["Engineer","Scout"],desc:"Staff to support one flight per building level.",epoch:2,tech:"massDriver",orbit:"never"},
+    dock: {name:"Orbital Dock",cost:{alloy:15,fuel:6},jobs:["Engineer","Scout"],beds:2,desc:"Supports flights and launches folding ships when staffed.",epoch:3,tech:"orbHab",orbit:"only"},
+    embassy: {name:"Embassy",cost:{alloy:16,food:12},jobs:["Empath","Analyst"],desc:"A staffed Embassy represents its galaxy in the Concord.",epoch:4,tech:"compacts",orbit:"only"},
+    synthforge: {name:"Synthesis Foundry",cost:{alloy:16,fuel:8},jobs:["Engineer","Miner"],output:"alloy",base:9,input:{ore:5,fuel:2},epoch:4,tech:"synthesis"},
+    fluxLab: {name:"Flux Laboratory",cost:{alloy:13,flux:4},jobs:["Analyst","Engineer"],output:"science",base:12,input:{flux:1,power:4},epoch:4,tech:"fluxPhysics"},
+    gate: {name:"Transit Gate",cost:{alloy:28,flux:10},jobs:["Engineer","Analyst"],desc:"A staffed Gate supports travel across galaxies.",epoch:4,tech:"gateEngineering",orbit:"only"},
+    archive: {name:"Quantum Archive",cost:{alloy:24,flux:8},jobs:["Analyst","Empath"],output:"science",base:18,input:{flux:2,power:8},epoch:5,tech:"archive"}
+  };
+  const settlers: Settler[] = [
+    {name:"Mara Vale",kind:"Human",job:"Miner",trait:"Deliberate"},
+    {name:"Ivo Chen",kind:"Human",job:"Engineer",trait:"Precise"},
+    {name:"Nia Okafor",kind:"Human",job:"Grower",trait:"Resourceful"},
+    {name:"Tess Rao",kind:"Human",job:"Analyst",trait:"Curious"},
+    {name:"Kestrel",kind:"Cyborg",job:"Scout",trait:"Deliberate",cost:{food:5,alloy:2}},
+    {name:"Sable-9",kind:"Synth",job:"Engineer",trait:"Precise",epoch:1,cost:{power:8,alloy:3}},
+    {name:"Vir of the Reed",kind:"Vesperan",job:"Empath",trait:"Resourceful",epoch:1,cost:{food:8,relic:1}},
+    {name:"Orin",kind:"Vesperan",job:"Miner",trait:"Precise",epoch:1,cost:{food:8,alloy:3}},
+    {name:"Drift",kind:"Synth",job:"Analyst",trait:"Curious",epoch:2,cost:{power:12,alloy:4}}
+  ];
+  const terrain: Record<string,string> = {dust:"Dust basin", ridge:"Basalt ridge", ice:"Ice field", ruin:"Signal ruins", home:"Vesper colony"};
+  const yields: Record<string,string> = {ice:"ice", ridge:"ore", ruin:"relic", dust:"food"};
+
+  const ascensionCost = {science:18,relic:1};
+  const goal = {science:30,relic:1};
+  const roomOrder = ["solar","mine","forge","farm","dome","refinery","synthforge","lab","relay","fluxLab","archive"];
+  const newRoom = (type: string, ...slots: number[]): Room => ({type, level:1, slots:rooms[type].jobs.map((_, slot) => slots[slot] ?? null)});
+  function fresh(seed=crypto.randomUUID().slice(0,8).toUpperCase(), difficulty:Difficulty="standard"): Colony {
+    const state: Colony = {
+      version:1, seed, government:foundingGovernment(1), market:{period:0,used:{}}, difficulty:"standard", aidReceived:false, campaign:newCampaign(), recruitment:{cycle:-1,nextId:9,offers:[]}, generated:{}, missions:[], loadouts:{}, leader:{}, firstReturn:false, sol:1, epoch:0, resources:{ore:8,ice:14,food:12,power:12,science:0,alloy:14,relic:0,fuel:0,flux:0,coin:0},
+      sites:{}, rooms:[newRoom("hab"),newRoom("solar",1),newRoom("farm",2),null,newRoom("mine",0),newRoom("lab",3),...Array(6).fill(null)],
+      crew:settlers.slice(0,4).map((_,id)=>({id,xp:0,ascended:false})),
+      sectors:surface(seed).map((_,id)=>id===12 ? 2 : 0), tech:[], complete:false, conversations:{},
+      log:[{sol:1,text:"Vesper Colony has landed. Explore the sector east of Vesper, then survey its ice reserves and send a development team."}]
+    };
+    refreshOffers(state);
+    setDifficulty(state,difficulty);
+    return state;
+  }
+  const canPay = (state: Colony,cost: Stocks) => Object.entries(cost).every(([key,value])=>state.resources[key]>=value);
+  function transfer(state: Colony, values: Stocks, direction: number) {
+    for(const [key,value] of Object.entries(values)) state.resources[key]+=direction*value;
+  }
+  function note(state: Colony,text: string) {
+    state.log.unshift({sol:state.sol,text});
+    state.log.length=Math.min(24,state.log.length);
+  }
+  const canReceiveAid=(state:Colony)=>state.epoch<2&&!state.aidReceived;
+  function setDifficulty(state:Colony,difficulty:Difficulty) {
+    if(difficulty!=="standard"&&difficulty!=="easy") return false;
+    state.difficulty=difficulty;
+    if(difficulty==="easy" && canReceiveAid(state)) {
+      transfer(state,easySupplies,1);
+      state.aidReceived=true;
+      note(state,"A relief lander delivered extra Ore, Ice, Food, Power and Alloy.");
+    }
+    return true;
+  }
+  const level = (person: Person) => Math.min(4,1+Math.floor(person.xp/6));
+  const member = (state: Colony,id:number) => settlers[id]??state.generated[id];
+  const kind = (state: Colony,person: Person) => person.ascended ? "Resonant" : member(state,person.id).kind;
+  const layout = (state:Colony,site:number) => site===homeSector?state.rooms:state.sites[site];
+  const layouts = (state:Colony) => [state.rooms,...Object.values(state.sites)];
+  const allRooms = (state:Colony) => layouts(state).flat();
+  const siteName = (site:number) => destinations[site-orbitalSiteBase]?.name??landmarks.get(site)??"Sector "+(site+1);
+  const capacity = (state: Colony) => allRooms(state).reduce((sum,room)=>sum+(room ? (rooms[room.type].beds||0)+(rooms[room.type].beds ? room.level-1 : 0) : 0),
+    1+Number(state.tech.includes("habSystems"))*2+Number(state.tech.includes("orbHab"))*3+
+      Object.values(state.campaign.charters).filter(charter=>charter==="habitat").length*2);
+  function production(state: Colony,room: Room,siteRooms=state.rooms) {
+    const spec=rooms[room.type];
+    const available=room.slots.map(id=>id!==null && !away(state,id) ? id : null);
+    const staffed=available.filter(id=>id!==null);
+    if (!spec.output || (!staffed.length && room.type!=="solar")) return {total:0, bonuses:[]};
+    let total=(spec.base??0)+room.level-1;
+    const bonuses=[];
+    for (const [slot,id] of available.entries()) {
+      if(id===null) continue;
+      const person=state.crew.find(member=>member.id===id);
+      if(!person) continue;
+      const {job,trait,name}=member(state,id);
+      const origin=kind(state,person);
+      const specialist=spec.jobs[slot]===job;
+      const speciesBonus=(origin==="Cyborg" && ["mine","solar","forge"].includes(room.type)) ||
+        (origin==="Synth" && ["lab","forge","relay"].includes(room.type)) || (origin==="Vesperan" && staffed.length>1);
+      const traitBonus=(trait==="Precise" && specialist) || (trait==="Resourceful" && spec.output==="food") ||
+        (trait==="Curious" && spec.output==="science") || (trait==="Deliberate" && spec.output==="ore");
+      total+=1;
+      if(specialist) { total+=level(person); bonuses.push(name+" · matching slot +"+level(person)); }
+      if(speciesBonus) { total++; bonuses.push(name+" · "+origin+" +1"); }
+      if(origin==="Resonant" && ["relay","dome"].includes(room.type)) { total+=2; bonuses.push(name+" · resonance +2"); }
+      if(traitBonus) { total++; bonuses.push(name+" · "+trait+" +1"); }
+    }
+    if(available.every((id,i)=>id!==null && member(state,id).job===spec.jobs[i])) {
+      total+=2; bonuses.push("Complementary specialists +2");
+    }
+    const position=siteRooms.indexOf(room);
+    const left=position % 4>0 ? siteRooms[position-1] : null;
+    const right=position % 4<3 ? siteRooms[position+1] : null;
+    if((room.type==="forge" && [left,right].some(other=>other?.type==="mine")) ||
+       (room.type==="dome" && [left,right].some(other=>other?.type==="hab"))) {
+      total+=2; bonuses.push("Adjacent infrastructure +2");
+    }
+    if(spec.output==="food" && state.tech.includes("recycling")) { total+=2; bonuses.push("Closed-loop irrigation +2"); }
+    for(const [type,technology,amount,label] of [
+      ["solar","grid",2,"Grid storage"],["dome","biomes",3,"Controlled biomes"],
+      ["forge","fabrication",2,"Precision fabrication"],["relay","resonanceStudies",2,"Resonance studies"]
+    ] as const) {
+      if(room.type===type && state.tech.includes(technology)) {total+=amount;bonuses.push(label+" +"+amount);}
+    }
+    return {total,bonuses};
+  }
+  const upkeep = (state: Colony) => ({food:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)!=="Synth").length, power:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)==="Synth").length, ice:1});
+  function tick(state: Colony, forecast=false) {
+    state.sol++;
+    const active=new Set();
+    const map=surface(state.seed);
+    for(const [i,status] of state.sectors.entries()) {
+      if(status!==2 || i===homeSector) continue;
+      const key=yields[map[i]];
+      if(key && key!=="relic") state.resources[key]+= key==="ice" ? 4 : 3;
+    }
+    for(const [id,destination] of destinations.entries()) {
+      if(state.campaign.status[id]!==2) continue;
+      transfer(state,destination.yield,1);
+      const charter=state.campaign.charters[id];
+      if(charter) transfer(state,charters[charter].yield,state.tech.includes("deepCharters")?2:1);
+    }
+    for(const type of roomOrder) {
+      for(const siteRooms of layouts(state)) {
+        for(const room of siteRooms.filter((item): item is Room=>item?.type===type)) {
+          const spec=rooms[type];
+          const {total}=production(state,room,siteRooms);
+          if(!spec.output || !total || !canPay(state,spec.input||{})) continue;
+          transfer(state,spec.input||{},-1);
+          state.resources[spec.output]+=total;
+          room.slots.filter(id=>id!==null&&!away(state,id)).forEach(id=>active.add(id));
+        }
+      }
+    }
+    const needs: Stocks=upkeep(state);
+    const shortage=Object.keys(needs).filter(key=>state.resources[key]<needs[key]);
+    for(const [key,amount] of Object.entries(needs)) state.resources[key]=Math.max(0,state.resources[key]-amount);
+    resolveMissions(state);
+    resolveFlights(state);
+    if(forecast) return shortage;
+    govern(state,shortage);
+    refreshOffers(state);
+    if(shortage.length) note(state,"Rationing "+shortage.map(key=>resources[key]).join(" and ")+". The crew earns no experience this sol.");
+    else for(const person of state.crew) {
+      if(!active.has(person.id)) continue;
+      const old=level(person);
+      person.xp=Math.min(18,person.xp+(kind(state,person)==="Human" ? 2 : 1));
+      if(level(person)>old) note(state,member(state,person.id).name+" reached level "+level(person)+".");
+    }
+    return shortage;
+  }
+  const canExplore = (state:Colony,id:number) => state.sectors[id]===0 && adjacent(id).some(other=>state.sectors[other]>0);
+  const canSurvey = (state:Colony,id:number) => state.sectors[id]===3;
+  const missionGoal = (state:Colony,id:number):MissionGoal|null =>
+    canExplore(state,id)?"explore":canSurvey(state,id)?"survey":state.sectors[id]===1?"outpost":null;
+  function routeTo(state:Colony,target:number,tracks=false,deep=false) {
+    if(!missionGoal(state,target) && !deep) return;
+    const terrain=surface(state.seed);
+    const frontier=[homeSector,...Object.keys(state.sites).map(Number).filter(id=>id<orbitalSiteBase)];
+    const distances=new Map(frontier.map(id=>[id,0]));
+    const previous=new Map<number,number>();
+    while(frontier.length) {
+      frontier.sort((a,b)=>distances.get(b)!-distances.get(a)!);
+      const current=frontier.pop()!;
+      if(current===target) {
+        const path=[target];
+        let tail=previous.get(target);
+        while(tail!==undefined) {path.unshift(tail);tail=previous.get(tail);}
+        return {path,effort:distances.get(target)!};
+      }
+      for(const next of adjacent(current)) {
+        if(next!==target && !state.sectors[next]) continue;
+        const rough=state.sectors[next]>0 && (terrain[next]==="ridge" || terrain[next]==="ice");
+        const effort=distances.get(current)!+(rough&&!tracks?2:1);
+        if(effort>=(distances.get(next)??Infinity)) continue;
+        distances.set(next,effort);
+        previous.set(next,current);
+        if(!frontier.includes(next)) frontier.push(next);
+      }
+    }
+  }
+  const away = (state:Colony,id:number) => state.missions.some(mission=>mission.crew.includes(id)) ||
+    state.campaign.flights.some(flight=>flight.crew.includes(id));
+  const recruitmentPower = (state:Colony) => Math.max(1,capacity(state)-1);
+  const recruitmentInterval=(state:Colony)=>Math.max(3,8-Math.floor(recruitmentPower(state)/2));
+  const origins=["Human","Cyborg","Synth","Vesperan"];
+  const recruitmentCost:Stocks={power:8,science:6};
+  function requestRecruit(state:Colony,job:string,kind:string) {
+    if(!state.tech.includes("comms")||state.recruitment.request||!classes.includes(job)||
+       (kind!==""&&!origins.includes(kind))||!canPay(state,recruitmentCost)) return false;
+    transfer(state,recruitmentCost,-1);
+    state.recruitment.request={job,kind,due:state.sol+Math.max(2,recruitmentInterval(state)-1)};
+    note(state,"Recruitment request sent · "+job+(kind?" / "+kind:"")+".");
+    return true;
+  }
+  function refreshOffers(state:Colony) {
+    const power=recruitmentPower(state);
+    const interval=recruitmentInterval(state);
+    const refresh=state.recruitment;
+    const candidate=(preferences?:RecruitmentRequest)=>{
+      const next=arrival(state.seed,refresh.nextId++,state.epoch,preferences?.kind);
+      const cost:Stocks=next.kind==="Synth"?{power:8,ore:4}:{food:6,ore:3};
+      return {...next,job:preferences?.job??next.job,cost};
+    };
+    if(refresh.cycle<0||state.sol>=refresh.cycle+interval) {
+      refresh.cycle=state.sol;
+      const reserved=refresh.offers.filter(offer=>(offer.priorityUntil??0)>state.sol);
+      const vacancies=Math.max(0,Math.min(5,1+Math.floor(power/2))-reserved.length);
+      refresh.offers=[...reserved,...Array.from({length:vacancies},()=>candidate())];
+    }
+    if(refresh.request && state.sol>=refresh.request.due) {
+      const match={...candidate(refresh.request),priorityUntil:state.sol+2*interval};
+      refresh.offers=[match,...refresh.offers].slice(0,5);
+      note(state,match.name+" responded to the recruitment request.");
+      delete refresh.request;
+    }
+  }
+  function fleet(state:Colony) {
+    return state.rooms.flatMap((room,bay)=>room?.type==="hangar"?
+      Array.from({length:room.level},(_,slot)=>bay*3+slot):[]);
+  }
+  const inUse = (state:Colony,id:number) => state.missions.some(mission=>mission.fleet.includes(id));
+  const ruinsSurveyed=(state:Colony)=>surface(state.seed).some((type,id)=>type==="ruin"&&[1,2].includes(state.sectors[id]));
+  const canCore=(state:Colony,target:number)=>!state.campaign.core && state.tech.includes("deepAccess") &&
+    [1,2].includes(state.sectors[target]) && surface(state.seed)[target]==="ruin" && !state.missions.some(mission=>mission.goal==="core");
+  function estimate(state:Colony,target:number,crew:number[],rovers:number[],deep=false) {
+    const mode=deep?(canCore(state,target)?"core":null):missionGoal(state,target);
+    const footBusy=state.missions.some(mission=>!mission.fleet.length);
+    if(!mode || state.missions.some(mission=>mission.target===target) || (rovers.length===0 && footBusy) ||
+      new Set(crew).size!==crew.length || new Set(rovers).size!==rovers.length ||
+      crew.length<1 || crew.length>2+rovers.length*2 || rovers.length>crew.length ||
+      crew.some(id=>!state.crew.some(person=>person.id===id)||away(state,id)) ||
+      rovers.some(id=>!fleet(state).includes(id)||inUse(state,id))) return;
+    const jobs=crew.map(id=>member(state,id).job);
+    const fittings=new Set(rovers.flatMap(id=>state.loadouts[id]??[]));
+    const route=routeTo(state,target,fittings.has("tracks"),deep);
+    if(!route) return;
+    const distance=route.path.length-1;
+    const travel=Math.max(1,Math.ceil(route.effort/(1+rovers.length)));
+    const specialist=mode==="outpost"||mode==="core"?"Miner":mode==="survey"?"Analyst":"Scout";
+    const field=Math.max(0,(mode==="core"?4:mode==="outpost"?2:1)-Number(jobs.includes(specialist))-Number(fittings.has("drone")));
+    const duration=travel+field;
+    const supplies:Stocks={
+      food:Math.max(1,crew.filter(id=>member(state,id).kind!=="Synth").length*duration
+        -Number(jobs.includes("Grower"))*2-Number(jobs.includes("Empath")&&crew.length>1)-Number(state.tech.includes("surveyMethods"))),
+      power:Math.max(1,2+rovers.length+distance-Number(jobs.includes("Engineer"))*2)
+    };
+    if(mode==="outpost") supplies.alloy=1;
+    if(mode==="core") supplies.alloy=3;
+    const bonus:Stocks={};
+    if(mode==="survey") {
+      const samples=Number(fittings.has("sonar"))*(state.tech.includes("remote")?7:4)+Number(jobs.includes("Analyst"))*2;
+      if(samples) bonus.science=samples;
+    }
+    if(mode==="survey" && fittings.has("drill")) bonus.ore=6+Number(jobs.includes("Miner"))*2;
+    return {duration,supplies,bonus,distance,route:route.path,goal:mode} as const;
+  }
+  function dispatch(state:Colony,target:number,crew:number[],rovers:number[],deep=false) {
+    const plan=estimate(state,target,crew,rovers,deep);
+    if(!plan || !canPay(state,plan.supplies)) return false;
+    transfer(state,plan.supplies,-1);
+    state.missions.push({target,crew:[...crew],fleet:[...rovers],arrives:state.sol+plan.duration,departure:state.sol,route:plan.route,goal:plan.goal,bonus:plan.bonus});
+    note(state,"Expedition dispatched to sector "+(target+1)+". Returns on sol "+(state.sol+plan.duration)+".");
+    return true;
+  }
+  function resolveMissions(state:Colony) {
+    for(const mission of state.missions.filter(item=>item.arrives<=state.sol)) {
+      const terrainType=surface(state.seed)[mission.target];
+      const sector=mission.target+1;
+      if(mission.goal==="core") {
+        state.campaign.core=true;
+        note(state,"A crew returned from below "+siteName(mission.target)+" with a resonant core.");
+      } else if(mission.goal==="outpost") {
+        state.sectors[mission.target]=2;
+        state.sites[mission.target]=Array<Room|null>(8).fill(null);
+        note(state,siteName(mission.target)+" has been developed. Its settlement tab is open.");
+      } else if(mission.goal==="explore") {
+        state.sectors[mission.target]=3;
+        note(state,"Expedition charted "+siteName(mission.target)+". A survey can now identify deposits.");
+      } else {
+        state.sectors[mission.target]=1;
+        const relic=terrainType==="ruin";
+        if(relic) state.resources.relic++;
+        note(state,"Expedition surveyed sector "+sector+" · "+terrain[terrainType]+(relic?" and one relic.":"."));
+      }
+      transfer(state,mission.bonus,1);
+      for(const id of mission.crew) {
+        const person=state.crew.find(member=>member.id===id);
+        if(person) person.xp=Math.min(18,person.xp+1);
+      }
+      state.firstReturn=true;
+    }
+    state.missions=state.missions.filter(item=>item.arrives>state.sol);
+  }
+  function moraleDrivers(state:Colony) {
+    const need=upkeep(state);
+    return [
+      {label:"Emergency reserves low",delta:state.resources.food<need.food||state.resources.ice<need.ice?-1:0},
+      {label:"Reserves for several sols",delta:state.resources.food>=need.food*3&&state.resources.ice>=6?1:0},
+      {label:"Garden Dome in operation",delta:staffedType(state,"dome")?1:0}
+    ];
+  }
+  function changeLeader(state:Colony,type:"election"|"recall") {
+    const government=state.government;
+    const former=government.leader;
+    const successor=state.crew.filter(person=>person.id!==former&&!away(state,person.id))
+      .sort((a,b)=>(b.xp-a.xp)+3*(Number(member(state,b.id).job==="Empath")-Number(member(state,a.id).job==="Empath"))||a.id-b.id)[0];
+    const replace=government.happiness<(type==="recall"?26:55)&&successor;
+    if(type==="recall"&&!replace) return;
+    if(replace) government.leader=successor.id;
+    government.events.unshift({sol:state.sol,type,previous:former,leader:government.leader,happiness:government.happiness});
+    government.events.length=Math.min(16,government.events.length);
+    if(type==="recall") government.lastRecall=state.sol;
+    if(replace) {
+      government.happiness=Math.min(100,government.happiness+9);
+      note(state,member(state,government.leader).name+" took command "+(type==="election"?"in the annual election.":"after a vote of no confidence."));
+    } else note(state,member(state,former).name+" retained command in the annual election.");
+  }
+  function govern(state:Colony,shortage:string[]) {
+    const government=state.government;
+    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,0);
+    government.happiness=Math.max(0,Math.min(100,government.happiness+change));
+    government.distressSols=government.happiness<=25?government.distressSols+1:0;
+    if(state.sol>=government.nextElection) {
+      changeLeader(state,"election");
+      government.nextElection+=electionInterval;
+    } else if(government.distressSols>=12 && (!government.lastRecall||state.sol-government.lastRecall>=56)) changeLeader(state,"recall");
+    if(government.distressSols>=21&&government.happiness<=18&&state.crew.length>4&&
+       (!government.lastDeparture||state.sol-government.lastDeparture>=28)) {
+      const leaving=state.crew.filter(person=>person.id>=4&&person.id!==government.leader&&!away(state,person.id))
+        .sort((a,b)=>a.xp-b.xp||b.id-a.id)[0];
+      if(leaving) {
+        for(const room of allRooms(state)) if(room) room.slots=room.slots.map(id=>id===leaving.id?null:id);
+        delete state.conversations[leaving.id];
+        state.crew=state.crew.filter(person=>person.id!==leaving.id);
+        government.lastDeparture=state.sol;
+        note(state,member(state,leaving.id).name+" left the colony after prolonged distress.");
+      }
+    }
+  }
+  const tradeOpen=(state:Colony)=>staffedType(state,"tradepost");
+  function tradeQuote(state:Colony,trader:number,resource:string,side:"buy"|"sell") {
+    const price=quote(state.seed,state.sol,state.epoch,trader,resource,side);
+    if(price===undefined) return;
+    const key=trader+"/"+resource+"/"+side;
+    const used=state.market.period===marketWindow(state.sol)?state.market.used[key]??0:0;
+    return {price,key,remaining:marketLimit-used};
+  }
+  function trade(state:Colony,trader:number,resource:string,side:"buy"|"sell",amount:number) {
+    if((side!=="buy"&&side!=="sell")||!tradeOpen(state)||!Number.isInteger(amount)||amount<1||amount>marketLot) return false;
+    const offer=tradeQuote(state,trader,resource,side);
+    if(!offer||offer.remaining<amount) return false;
+    const volume=offer.price*amount;
+    const debit:Stocks=side==="buy"?{coin:volume}:{[resource]:amount};
+    const credit:Stocks=side==="buy"?{[resource]:amount}:{coin:volume};
+    if(!canPay(state,debit)) return false;
+    transfer(state,debit,-1);transfer(state,credit,1);
+    const period=marketWindow(state.sol);
+    if(state.market.period!==period) state.market={period,used:{}};
+    state.market.used[offer.key]=(state.market.used[offer.key]??0)+amount;
+    note(state,(side==="buy"?"Bought ":"Sold ")+amount+" "+resources[resource]+" for "+volume+" Coin · "+traders[trader].name+".");
+    return true;
+  }
+  function dialogue(state:Colony) {
+    const available=leaderEvents.filter(({id})=>id==="landing" ||
+      (id==="first-survey" && state.firstReturn) || (id==="industrial" && state.epoch>=1) ||
+      (id==="resonance" && state.epoch>=2) || (id==="contact" && state.complete));
+    available.push(...campaignBriefs.filter(brief=>state.epoch>=brief.epoch &&
+      (brief.id!=="concord"||state.campaign.concord)));
+    for(const event of state.government.events.slice().reverse()) {
+      const changed=event.previous!==event.leader;
+      available.push({id:"command-"+event.sol,title:(event.type==="recall"?"No-confidence vote":"Annual election")+" · Sol "+event.sol,
+        line:changed?member(state,event.leader).name+" here. The vote was clear. I’ll ask the crew what they need before the next shift begins.":
+          member(state,event.leader).name+" here. I’ve been asked to stay on. I want to hear from the people who voted the other way, too.",
+        options:["Meet with the off-shift crew.","Start by checking supply reserves."],
+        replies:["I’ll make time before the next handover.","I’ll ask each settlement to send in its numbers."]});
+    }
+    const month=Math.floor((state.sol-1)/28);
+    for(let i=Math.max(1,month-11);i<=month;i++) {
+      available.push({id:"month-"+i,title:"Month "+(i+1)+" briefing",...monthlyReports[(i-1)%monthlyReports.length]});
+    }
+    const year=Math.floor(state.sol/336);
+    if(year) available.push({...leaderEvents[5],id:"year-eve-"+year,title:"Year "+year+" · New Year’s Eve"});
+    return available;
+  }
+  const techName=(id:string)=>technologies.find(item=>item.id===id)?.name??id;
+  function techRequirements(state:Colony,tech:Technology) {
+    const requirements=tech.requires.map(id=>({label:techName(id),ok:state.tech.includes(id)}));
+    if(tech.milestone==="ruins") requirements.push({label:"Survey a surface ruin",ok:ruinsSurveyed(state)});
+    if(tech.milestone==="orbitalSurvey") requirements.push({label:"Survey an orbital destination",ok:
+      destinations.some((destination,id)=>destination.epoch===3&&Boolean(state.campaign.status[id]))});
+    return requirements;
+  }
+  const staffed=(state:Colony,room:Room,excluded:number[]=[])=>room.slots.some(id=>id!==null&&!away(state,id)&&!excluded.includes(id));
+  const staffedType=(state:Colony,type:string)=>allRooms(state).some(room=>room?.type===type&&staffed(state,room));
+  const contactReady=(state:Colony)=>allRooms(state).some(room=>room?.type==="relay"&&
+    room.slots.some(id=>id!==null&&!away(state,id)&&state.crew.find(person=>person.id===id)?.ascended));
+  const developed=(state:Colony,epoch:number)=>destinations.filter((destination,id)=>destination.epoch===epoch&&state.campaign.status[id]===2).length;
+  function gateRequirements(state:Colony) {
+    const gate=gates[state.epoch];
+    if(!gate) return [];
+    const requirements=gate.tech.map(id=>({label:techName(id),ok:state.tech.includes(id)}));
+    if(state.epoch===2) requirements.push(
+      {label:"Complete First Contact",ok:state.complete},
+      {label:"Develop two surface settlements",ok:Object.keys(state.sites).filter(id=>Number(id)<orbitalSiteBase).length>=2},
+      {label:"Staff a Launch Complex",ok:staffedType(state,"launch")}
+    );
+    if(state.epoch===3) requirements.push(
+      {label:"Establish two home-system settlements",ok:developed(state,3)>=2},
+      {label:"Staff an Orbital Dock",ok:staffedType(state,"dock")}
+    );
+    if(state.epoch===4) requirements.push(
+      {label:"Establish two settlements around other stars",ok:developed(state,4)>=2},
+      {label:"Staff a Transit Gate",ok:staffedType(state,"gate")}
+    );
+    return requirements;
+  }
+  const concordCost:Stocks={alloy:60,fuel:35,flux:18,science:85};
+  function concordRequirements(state:Colony) {
+    const galactic=["Cinder","Lyra"].map(galaxy=>({
+      label:"Staff an Embassy in "+galaxy,
+      ok:destinations.some((destination,id)=>destination.galaxy===galaxy&&state.sites[orbitalSiteBase+id]?.some(room=>
+        room?.type==="embassy"&&staffed(state,room)))
+    }));
+    return [{label:"Concordat law",ok:state.tech.includes("concordat")},...galactic,
+      {label:"Staff a Quantum Archive",ok:staffedType(state,"archive")},
+      {label:"Adopt charters at four offworld settlements",ok:Object.keys(state.campaign.charters).length>=4}];
+  }
+  function canBuild(state:Colony,type:string,site:number) {
+    const room=rooms[type];
+    return !!room && (type!=="hangar"||site===homeSector) &&
+      (room.orbit!=="only"||site>=orbitalSiteBase) && (room.orbit!=="never"||site<orbitalSiteBase) &&
+      eligible(state,room) && (!room.tech||state.tech.includes(room.tech));
+  }
+  function flightPlan(state:Colony,id:number,crew:number[]) {
+    const destination=destinations[id];
+    if(!destination || state.epoch<destination.epoch || state.campaign.status[id]===2 ||
+       state.campaign.flights.some(flight=>flight.destination===id) || !crew.length||crew.length>3 ||
+       new Set(crew).size!==crew.length || crew.some(id=>away(state,id)||!state.crew.some(person=>person.id===id))) return;
+    const facilities=allRooms(state).filter((room):room is Room=>room!==null&&
+      ["launch","dock","gate"].includes(room.type)&&staffed(state,room,crew));
+    const needed=destination.epoch===5?"gate":destination.epoch===4?"dock":null;
+    if((needed?!facilities.some(room=>room.type===needed):!facilities.some(room=>room.type!=="gate")) ||
+       facilities.reduce((sum,room)=>sum+room.level,0)<=state.campaign.flights.length) return;
+    const jobs=crew.map(id=>member(state,id).job);
+    const goal=state.campaign.status[id]?"settle":"survey";
+    const duration=Math.max(2,destination.range+(goal==="settle"?2:0)-
+      Number(jobs.includes("Scout"))-Number(state.tech.includes("flightOps")));
+    const supplies:Stocks={
+      fuel:Math.max(2,destination.range+(goal==="settle"?4:0)-Number(jobs.includes("Engineer"))*2),
+      food:Math.max(1,crew.filter(id=>member(state,id).kind!=="Synth").length*Math.ceil(duration/2)-Number(jobs.includes("Grower"))*2)
+    };
+    if(goal==="settle") supplies.alloy=Math.max(4,destination.range-Number(jobs.includes("Miner"))*2);
+    const bonus=goal==="survey"?Number(jobs.includes("Analyst"))*3+Number(state.tech.includes("telemetry"))*2:0;
+    return {goal,duration,supplies,bonus} as const;
+  }
+  function launchFlight(state:Colony,id:number,crew:number[]) {
+    const plan=flightPlan(state,id,crew);
+    if(!plan||!canPay(state,plan.supplies)) return false;
+    transfer(state,plan.supplies,-1);
+    state.campaign.flights.push({destination:id,crew:[...crew],departure:state.sol,arrives:state.sol+plan.duration,goal:plan.goal,bonus:plan.bonus});
+    note(state,(plan.goal==="survey"?"Survey ship":"Settlement ship")+" launched for "+destinations[id].name+".");
+    return true;
+  }
+  function resolveFlights(state:Colony) {
+    for(const flight of state.campaign.flights.filter(item=>item.arrives<=state.sol)) {
+      const id=flight.destination;
+      state.campaign.status[id]=flight.goal==="settle"?2:1;
+      if(flight.goal==="settle") {
+        state.sites[orbitalSiteBase+id]=Array<Room|null>(8).fill(null);
+        note(state,destinations[id].name+" joined the colony network. A settlement tab is open.");
+      } else {
+        state.resources.science+=flight.bonus;
+        note(state,"Survey ship returned from "+destinations[id].name+". Settlement plans are available.");
+      }
+      for(const id of flight.crew) {
+        const person=state.crew.find(member=>member.id===id);
+        if(person) person.xp=Math.min(18,person.xp+2);
+      }
+    }
+    state.campaign.flights=state.campaign.flights.filter(item=>item.arrives>state.sol);
+  }
+  const upgradeCost = (room: Room) => ({alloy:room.level*3,ore:room.level*2});
+  const eligible = (state: Colony,item: {epoch?:number}) => state.epoch>=(item.epoch||0);
+  function act(state: Colony, action: string, index: number, value?: string | number | Assignment, site=homeSector) {
+    const siteRooms=layout(state,site);
+    if(!siteRooms) return false;
+    const room=siteRooms[index];
+    const spend = (cost: Stocks) => {
+      if(!canPay(state,cost)) return false;
+      transfer(state,cost,-1);
+      return true;
+    };
+    switch(action) {
+      case "build":
+        if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site) || !spend(rooms[value].cost)) return false;
+        siteRooms[index]=newRoom(value);
+        note(state,rooms[value].name+" completed at "+siteName(site)+".");
+        break;
+      case "assign": {
+        if(!value || typeof value!=="object") return false;
+        const {slot,id}=value;
+        if(!room || !Number.isInteger(slot) || slot<0 || slot>=room.slots.length || (id!==null && !state.crew.some(person=>person.id===id))) return false;
+        for(const other of allRooms(state)) {
+          if(other && id!==null) other.slots=other.slots.map(current=>current===id ? null : current);
+        }
+        room.slots[slot]=id;
+        break;
+      }
+      case "upgrade":
+        if(!room || room.level>=3 || !spend(upgradeCost(room))) return false;
+        room.level++;
+        break;
+      case "fit": {
+        if(typeof value!=="string" || !Object.hasOwn(modules,value) ||
+           !fleet(state).includes(index) || inUse(state,index)) return false;
+        const fitted=state.loadouts[index]??[];
+        const next=modules[value];
+        if(fitted.some(part=>modules[part].slot===next.slot) || !spend(next.cost)) return false;
+        state.loadouts[index]=[...fitted,value];
+        break;
+      }
+      case "remove-module":
+        if(typeof value!=="string" || !fleet(state).includes(index) || inUse(state,index) ||
+           !state.loadouts[index]?.includes(value)) return false;
+        state.loadouts[index]=state.loadouts[index].filter(part=>part!==value);
+        break;
+      case "recruit": {
+        const candidate=state.recruitment.offers.find(offer=>offer.id===index);
+        if(!candidate?.cost || state.crew.length>=capacity(state) || !spend(candidate.cost)) return false;
+        state.generated[index]=candidate;
+        state.recruitment.offers=state.recruitment.offers.filter(offer=>offer.id!==index);
+        state.crew.push({id:index,xp:0,ascended:false});
+        note(state,candidate.name+" joined the colony.");
+        break;
+      }
+      case "research": {
+        const tech=technologies[index];
+        if(!tech || state.tech.includes(tech.id) || !eligible(state,tech) || techRequirements(state,tech).some(item=>!item.ok) || !spend(tech.cost)) return false;
+        state.tech.push(tech.id);
+        note(state,"Research complete · "+tech.name+".");
+        break;
+      }
+      case "advance": {
+        const gate=gates[state.epoch];
+        if(!gate || gateRequirements(state).some(item=>!item.ok) || !spend(gate.cost)) return false;
+        state.epoch++;
+        note(state,"Vesper enters the "+epochs[state.epoch]+" epoch.");
+        break;
+      }
+      case "ascend": {
+        const person=state.crew.find(member=>member.id===index);
+        if(!state.tech.includes("resonanceStudies") || !person || person.ascended || level(person)<3 || !spend(ascensionCost)) return false;
+        person.ascended=true;
+        note(state,member(state,index).name+" became Resonant.");
+        break;
+      }
+      case "leader": {
+        const brief=dialogue(state)[index];
+        if(!brief || (value!==0 && value!==1) || Object.hasOwn(state.leader,brief.id)) return false;
+        state.leader[brief.id]=value;
+        note(state,"Command archive · "+brief.title+".");
+        break;
+      }
+      case "complete":
+        if(state.complete || !state.campaign.core || !contactReady(state) || !spend(goal)) return false;
+        state.complete=true;
+        note(state,"First Contact. Vesper's relay received a reply from beneath the basin.");
+        break;
+      case "relief":
+        if(state.government.lastRelief>0&&state.sol-state.government.lastRelief<28||state.government.happiness>=100||!spend(reliefCost)) return false;
+        state.government.happiness=Math.min(100,state.government.happiness+16);
+        state.government.lastRelief=state.sol;
+        if(state.government.happiness>25) state.government.distressSols=0;
+        note(state,"The crew paused for a communal meal and an open assembly.");
+        break;
+      case "charter":
+        if(typeof value!=="string"||!Object.hasOwn(charters,value)||!state.tech.includes("compacts")||
+           state.campaign.status[index]!==2||state.campaign.charters[index]) return false;
+        state.campaign.charters[index]=value as Charter;
+        note(state,destinations[index].name+" adopted a charter · "+charters[value as Charter].label+".");
+        break;
+      case "concord":
+        if(state.epoch<5||state.campaign.concord||concordRequirements(state).some(item=>!item.ok)||!spend(concordCost)) return false;
+        state.campaign.concord=true;
+        note(state,"The Meridian Concord was ratified by settlements in three galaxies.");
+        break;
+      default: return false;
+    }
+    return true;
+  }
+  function valid(state: Colony): boolean {
+    if(!state || typeof state.seed!=="string" || !state.seed.length || state.seed.length>40) return false;
+    const map=surface(state.seed);
+    const government=state.government;
+    const market=state.market;
+    if(!government||!Number.isInteger(government.leader)||!Number.isInteger(government.happiness)||
+       government.happiness<0||government.happiness>100||!Number.isSafeInteger(government.nextElection)||
+       government.nextElection<state.sol||
+       ![government.distressSols,government.lastRecall,government.lastDeparture,government.lastRelief].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=state.sol)||
+       !Array.isArray(government.events)||government.events.length>16||
+       !market||!Number.isSafeInteger(market.period)||market.period<0||!market.used||
+       !Object.values(market.used).every(n=>Number.isInteger(n)&&n>=0&&n<=marketLimit)) return false;
+    const campaign=state.campaign;
+    if(!campaign || typeof campaign.core!=="boolean" || typeof campaign.concord!=="boolean" ||
+      !campaign.status || !campaign.charters || !Array.isArray(campaign.flights) ||
+      !Object.entries(campaign.status).every(([id,status])=>/^(0|[1-9][0-9]*)$/.test(id)&&destinations[Number(id)]&&[1,2].includes(status)) ||
+      !Object.entries(campaign.charters).every(([id,charter])=>campaign.status[Number(id)]===2&&Object.hasOwn(charters,charter))) return false;
+    const selection=(values:unknown[],allowed:string[])=>values.every(value=>typeof value==="string"&&allowed.includes(value));
+    const validPerson=(person:Settler)=>person && typeof person.name==="string"&&person.name.length<=70 &&
+      selection([person.kind],["Human","Cyborg","Synth","Vesperan"]) && selection([person.job],classes) &&
+      selection([person.trait],["Deliberate","Precise","Resourceful","Curious"]);
+    if(!state.generated || !state.leader || !state.loadouts || typeof state.firstReturn!=="boolean" ||
+      !Object.values(state.generated).every(validPerson) ||
+      !Object.values(state.leader).every(choice=>choice===0||choice===1) ||
+      !state.recruitment || !Number.isSafeInteger(state.recruitment.cycle) || !Number.isSafeInteger(state.recruitment.nextId) ||
+      state.recruitment.nextId<9 || !Array.isArray(state.recruitment.offers) || state.recruitment.offers.length>5 ||
+      !state.recruitment.offers.every(offer=>validPerson(offer) && Number.isSafeInteger(offer.id) &&
+        offer.id>=9 && offer.id<state.recruitment.nextId && !state.generated[offer.id] && offer.cost &&
+        (offer.priorityUntil===undefined||Number.isSafeInteger(offer.priorityUntil)&&offer.priorityUntil>=1) &&
+        Object.entries(offer.cost).every(([key,amount])=>Object.hasOwn(resources,key)&&Number.isSafeInteger(amount)&&amount>0)) ||
+      new Set(state.recruitment.offers.map(offer=>offer.id)).size!==state.recruitment.offers.length ||
+      !Array.isArray(state.missions)) return false;
+    if(!state || state.version!==1 || !["easy","standard"].includes(state.difficulty) || typeof state.aidReceived!=="boolean" || !Number.isSafeInteger(state.sol) || state.sol<1 ||
+       !Number.isInteger(state.epoch) || !epochs[state.epoch] || typeof state.complete!=="boolean" ||
+       !Object.keys(resources).every(key=>Number.isSafeInteger(state.resources?.[key]) && state.resources[key]>=0) ||
+       !Array.isArray(state.crew) || !Array.isArray(state.rooms) || state.rooms.length!==12 ||
+       !Array.isArray(state.sectors) || state.sectors.length!==map.length ||
+       !state.sites || !state.sectors.every((value,i)=>[0,1,2,3].includes(value) && (i===homeSector ? value===2 :
+          (value===2)===Object.hasOwn(state.sites,i))) ||
+       !destinations.every((_,id)=>(campaign.status[id]===2)===Object.hasOwn(state.sites,orbitalSiteBase+id)) ||
+       !Object.entries(state.sites).every(([id,bays])=>/^[0-9]+$/.test(id) &&
+          Number(id)!==homeSector && (Number(id)>=orbitalSiteBase?campaign.status[Number(id)-orbitalSiteBase]===2:state.sectors[Number(id)]===2) && Array.isArray(bays) && bays.length===8 &&
+          bays.every(room=>room?.type!=="hangar")) ||
+       !Array.isArray(state.tech) || !state.tech.every(id=>technologies.some(tech=>tech.id===id)) ||
+       (state.conversations!==undefined && (!state.conversations || Array.isArray(state.conversations) ||
+        typeof state.conversations!=="object" || !Object.entries(state.conversations).every(([id,choice])=>
+          (choice===0 || choice===1) && state.crew.some(person=>String(person?.id)===id)))) ||
+       !Array.isArray(state.log) || state.log.length>24 ||
+       !state.log.every(item=>item && typeof item.text==="string" && item.text.length<=300 && Number.isSafeInteger(item.sol))) return false;
+    const ids=new Set();
+    for(const person of state.crew) {
+      if(!person || !Number.isInteger(person.id) || !member(state,person.id) || ids.has(person.id) ||
+         !Number.isInteger(person.xp) || person.xp<0 || person.xp>18 || typeof person.ascended!=="boolean") return false;
+      ids.add(person.id);
+    }
+    if(![0,1,2,3].every(id=>ids.has(id))||!ids.has(government.leader)||
+      !government.events.every(event=>event&&["election","recall"].includes(event.type)&&
+        Number.isSafeInteger(event.sol)&&event.sol<=state.sol&&member(state,event.previous)&&member(state,event.leader)&&
+        Number.isInteger(event.happiness)&&event.happiness>=0&&event.happiness<=100)) return false;
+    const assigned=new Set();
+    for(const room of allRooms(state)) {
+      if(room===null) continue;
+      if(!room || !Object.hasOwn(rooms,room.type) || !eligible(state,rooms[room.type]) ||
+         ![1,2,3].includes(room.level) || !Array.isArray(room.slots) || room.slots.length!==rooms[room.type].jobs.length) return false;
+      for(const id of room.slots) {
+        if(id===null) continue;
+        if(!ids.has(id) || assigned.has(id)) return false;
+        assigned.add(id);
+      }
+    }
+    const vehicles=fleet(state);
+    if(!Object.entries(state.loadouts).every(([id,parts])=>vehicles.includes(Number(id)) &&
+       Array.isArray(parts) && selection(parts,Object.keys(modules)) && new Set(parts.map(part=>modules[part].slot)).size===parts.length)) return false;
+    const travelling=new Set<number>(), driving=new Set<number>(), targets=new Set<number>();
+    let walking=false;
+    for(const mission of state.missions) {
+      if(!mission || !Number.isInteger(mission.target) || targets.has(mission.target) ||
+        !Number.isSafeInteger(mission.arrives) || mission.arrives<=state.sol ||
+        !Array.isArray(mission.crew) || !mission.crew.length || !Array.isArray(mission.fleet) ||
+        mission.crew.length>2+mission.fleet.length*2 || mission.fleet.length>mission.crew.length ||
+        !(mission.goal===missionGoal(state,mission.target) || (mission.goal==="core"&&state.tech.includes("deepAccess")&&[1,2].includes(state.sectors[mission.target])&&map[mission.target]==="ruin") ||
+          (mission.goal==="survey" && !mission.route && canExplore(state,mission.target))) ||
+        (mission.route!==undefined && (!Array.isArray(mission.route) || mission.route.length<(mission.goal==="core"?1:2) ||
+          mission.route.at(-1)!==mission.target || state.sectors[mission.route[0]]!==2 ||
+          !mission.route.slice(1).every((next,i)=>adjacent(mission.route![i]).includes(next)) ||
+          !Number.isSafeInteger(mission.departure) || mission.departure!>state.sol ||
+          mission.departure!>=mission.arrives)) ||
+        !mission.bonus || !Object.entries(mission.bonus).every(([key,value])=>
+          ["science","ore"].includes(key)&&Number.isInteger(value)&&value>=0&&value<=12)) return false;
+      if(!mission.fleet.length) {
+        if(walking) return false;
+        walking=true;
+      }
+      targets.add(mission.target);
+      for(const id of mission.crew) {if(!ids.has(id)||travelling.has(id)) return false; travelling.add(id);}
+      for(const id of mission.fleet) {if(!vehicles.includes(id)||driving.has(id)) return false; driving.add(id);}
+    }
+    const destinationsInFlight=new Set<number>();
+    for(const flight of campaign.flights) {
+      const target=destinations[flight?.destination];
+      if(!target||target.epoch>state.epoch||destinationsInFlight.has(flight.destination)||
+         !Number.isSafeInteger(flight.departure)||!Number.isSafeInteger(flight.arrives)||
+         flight.departure>state.sol||flight.arrives<=state.sol||!Array.isArray(flight.crew)||
+         flight.crew.length<1||flight.crew.length>3||!Number.isInteger(flight.bonus)||flight.bonus<0||flight.bonus>5||
+         (flight.goal==="survey"?campaign.status[flight.destination]!==undefined:
+           flight.goal!=="settle"||campaign.status[flight.destination]!==1)) return false;
+      destinationsInFlight.add(flight.destination);
+      for(const id of flight.crew) {if(!ids.has(id)||travelling.has(id)) return false; travelling.add(id);}
+    }
+    return true;
+  }
+  function migrate(data:Colony) {
+    if(!data || data.version!==1 || !Array.isArray(data.sectors)) return;
+    if(!data.resources) return;
+    const campaign=data.campaign??newCampaign();
+    const difficulty=data.difficulty??"standard";
+    const aidReceived=data.aidReceived??false;
+    const resources={fuel:0,flux:0,coin:0,...data.resources};
+    const government=data.government??foundingGovernment(data.sol);
+    const market=data.market??{period:0,used:{}};
+    if(data.seed!==undefined && data.sites!==undefined) {
+      const updated={...data,campaign,resources,difficulty,aidReceived,government,market};
+      return valid(updated)?updated:undefined;
+    }
+    if(data.sectors.length!==localCount) return;
+    const seed=data.seed??"Vesper Original";
+    const regions=surface(seed).map((_,id)=>data.sectors[id]??0);
+    const sites:Colony["sites"]={};
+    for(const [id,status] of regions.entries()) {
+      if(id!==homeSector && status===2) sites[id]=Array<Room|null>(8).fill(null);
+    }
+    const legacy:Colony={...data,campaign,resources,difficulty,aidReceived,government,market,seed,sites,sectors:regions,generated:data.generated??{},missions:data.missions??[],
+      loadouts:data.loadouts??{},firstReturn:data.firstReturn??false,
+      leader:data.leader??(data.conversations?.[0]===undefined?{}:{landing:data.conversations[0]}),
+      conversations:data.conversations??{},recruitment:data.recruitment??{cycle:-1,nextId:9,offers:[]}};
+    if(!valid(legacy)) return;
+    refreshOffers(legacy);
+    return legacy;
+  }
+  return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
+    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
+    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
+})();
+
+
+
+
+
