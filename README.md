@@ -2,11 +2,11 @@
 
 Open `index.html` in a browser to read the mission briefing and enter the colony. The included build runs locally without an installation or internet connection.
 
-## Difficulty and the library
+## Difficulty and research
 
 Open **Difficulty** on the title screen or in the colony. **Easy** provides a one-time delivery of 18 Ore, 18 Ice, 24 Food, 20 Power, and 10 Alloy during Pioneer or Industrial. Existing early colonies can receive it without restarting. Switching modes keeps whatever you already received. Standard uses the original supplies.
 
-Open **Research** to browse the **Research Library**. Collected books have finished covers. Select a volume to see its prerequisites and the books it unlocks at the reading desk. Prerequisite links can jump to an earlier epoch. Resource icons match the stock bar and have names available in their tooltips and to screen readers.
+Open **Research** to browse the **Research Directorate**. Select a project to trace its dependencies, review its dossier and fund it with Science or Galactic Coin.
 
 The colony cross-section and room previews use the supplied `building-cutaways.png` and `building-cutaways-upgraded.png` sheets. Level 2 and 3 rooms use the second sheet.
 
@@ -76,3 +76,9 @@ Place an MP3 export of the [ElevenLabs title track](https://elevenlabs.io/music/
 **Commander** shows colony happiness, distress, the next election, and the command archive. Every 336 sols the colony votes. At 55% happiness or above the incumbent keeps their mandate. Prolonged severe distress can trigger a vote of no confidence or cause a non-founding, off-duty recruit to leave if more than four crew remain. Supply reserves and staffed Garden Domes improve morale. A communal meal gives an immediate lift and is available every 28 sols.
 
 In the Industrial epoch, research **Market logistics**, build a **Trade Post**, and assign a worker. Open **Trade** to see two visiting traders. Sell supplies for Galactic Coin and spend it with either trader. Price quotes and trade allotments reset every seven sols. Coin stays in the colony treasury.
+
+## Offline construction balance
+
+From PowerShell with Node 26 installed, run `./balance.ps1 -Sols 60 -RepeatPercent 15 -DistancePercent 8`. Add `-Save path-to-export.json` to test a copy of an existing colony. The script runs the game simulation offline and prints JSON for baseline, repeat premium, and repeat plus hauling premium. It reports construction spending, calendar waits, rationing, and average operating consumption per sol. It never writes to the save.
+
+The experimental policy charges each additional building of the same type within a settlement, plus a hauling premium per tile from Vesper or the nearest other developed site with a Habitat. Habitats stand in for supply depots in the experiment. The scripted build order keeps existing staff assignments fixed so all three curves can be compared under the same policy.

@@ -4,7 +4,7 @@ import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world"
 import {renderCrew, leaveCrew} from "./crew";
 import {decode, openSave, restore, storeSave} from "./storage";
 import {resourceIcons} from "./resource-icons";
-import {library} from "./library";
+import {directorate} from "./directorate";
 import {portraitStyle} from "./portraits";
 
 const $ = selector => document.querySelector(selector);
@@ -37,7 +37,7 @@ const cost = values => `<span class="resource-list">${Object.entries(values).map
   <span>${amount}<span class="sr-only"> ${Sim.resources[id]}</span></span></span>`).join("")}</span>`;
 const roomArt={
   hab:0,farm:1,dome:1,lab:2,fluxLab:2,archive:2,forge:3,synthforge:3,hangar:3,
-  solar:5,refinery:5,mine:6,dock:6,tradepost:6,relay:7,launch:7,embassy:7,gate:7
+  solar:5,refinery:5,mine:6,dock:6,tavern:0,spiceGarden:1,roverWorks:3,shipWorks:3,tradepost:6,relay:7,launch:7,embassy:7,gate:7
 };
 function cutaway(type,level,className) {
   const cell=roomArt[type]??6;
@@ -107,9 +107,15 @@ function landscape(id="landscape") {
 
 function colony() {
   const local=Sim.layout(state,selectedSite);
-  const localName=Sim.siteName(selectedSite);
+  const localName=Sim.siteName(selectedSite,state);
   const workers=local.flatMap(room=>room?.slots.filter(id=>id!==null)??[]);
-  const buttons=local.map((room,i)=>{
+  const base=Sim.baseBays(selectedSite);
+  const plans=Sim.siteDistricts(state,selectedSite);
+  const district=Sim.districtAt(state,selectedSite,selectedRoom);
+  const start=district?base+plans.indexOf(district)*Sim.districtSize:0;
+  const count=district?Sim.districtSize:base;
+  const buttons=local.slice(start,start+count).map((room,offset)=>{
+    const i=start+offset;
     const selected=i===selectedRoom;
     return `<button class="room ${room?"":"empty"}" data-pick-room="${i}" aria-pressed="${selected}" aria-label="Deck ${Math.floor(i/4)+1}, bay ${i%4+1}, ${room?Sim.rooms[room.type].name:"empty"}" data-type="${room?.type||""}">
       ${room?`${cutaway(room.type,room.level,"room-art")}
@@ -117,18 +123,34 @@ function colony() {
       <small>Lv ${room.level}${room.slots.length?` · <span class="workers" aria-label="${room.slots.filter(id=>id!==null).length} of ${room.slots.length} staffed">${room.slots.map(id=>id===null?"○":"●").join(" ")}</span>`:""}</small>`:"+ Build"}</button>`;
   }).join("");
   $("#view").innerHTML=`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
-  ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id))}</button>`).join("")}</div>
+  ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id,state))}</button>`).join("")}</div>
+  <div class="settlement-nav"><button data-action="rename" data-index="0">Rename ${safe(localName)}</button>
+    <button data-pick-room="0" aria-pressed="${selectedRoom>=0&&!district}">Core bays</button>
+    ${plans.map((id,index)=>`<button data-pick-room="${base+index*Sim.districtSize}" aria-pressed="${district===id}">${Sim.districts[id].name}</button>`).join("")}
+    <button data-pick-room="-1" aria-pressed="${selectedRoom===-1}">Expand settlement</button></div>
   <div class="scene"><canvas id="landscape" width="1000" height="570" aria-hidden="true"></canvas>
     <div class="scene-title"><p class="eyebrow">${selectedSite===homeSector?"MAIN SETTLEMENT":selectedSite>=Sim.orbitalSiteBase?
-    Sim.destinations[selectedSite-Sim.orbitalSiteBase].galaxy.toUpperCase()+" GALAXY":"DEVELOPED SECTOR "+(selectedSite+1)}</p><h2>${safe(localName)}</h2></div>
-    <div class="rooms" style="--decks:${local.length/4}">${buttons}</div></div><div class="strip">
+    Sim.destinations[selectedSite-Sim.orbitalSiteBase].galaxy.toUpperCase()+" GALAXY":"DEVELOPED SECTOR "+(selectedSite+1)}</p><h2>${safe(localName)}${district?" · "+Sim.districts[district].name:""}</h2></div>
+    <div class="rooms" style="--decks:${count/4}">${buttons}</div></div><div class="strip">
   ${workers.length?`<b>Stationed crew</b> · ${workers.map(id=>safe(Sim.member(state,id).name)+(Sim.away(state,id)?" (away)":"")).join(", ")}`:"No workers stationed here."}
   <br>Build, upgrade or assign crew in a bay. Settlements share supplies and the crew roster.</div>`;
   landscape();
+  if(selectedRoom===-1) {
+    $("#detail").innerHTML=`<h2>Expand settlement</h2><p>Each district opens four bays for its listed buildings. Survey requirements count across the colony network.</p>
+    <div class="cards">${Object.entries(Sim.districts).map(([id,spec])=>{
+      const requirements=Sim.districtRequirements(state,id);
+      const built=plans.includes(id);
+      return `<section class="card"><h3>${spec.name}</h3>
+        <p><small>${spec.buildings.map(type=>Sim.rooms[type].name).join(", ")}</small></p>
+        ${built?"<p>District opened.</p>":`${checkList(requirements)}
+        ${action("expand-district",0,"Open district · "+cost(spec.cost),requirements.every(req=>req.ok)&&Sim.canPay(state,spec.cost),id)}`}</section>`;
+    }).join("")}</div>`;
+    return;
+  }
   const room=local[selectedRoom];
   const location=`<p class="eyebrow">DECK ${Math.floor(selectedRoom/4)+1} / BAY ${selectedRoom%4+1}</p>`;
   if(!room) {
-    $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite)).map(([type,spec])=>
+    $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite,selectedRoom)).map(([type,spec])=>
       `<div class="card"><h3>${spec.name}</h3>${cutaway(type,1,"room-preview")}<small>${spec.desc||"Produces "+Sim.resources[spec.output]+(spec.input?" · Uses "+cost(spec.input):"")}</small><br>
       ${action("build",selectedRoom,cost(spec.cost),Sim.canPay(state,spec.cost),type)}</div>`).join("")}</div>`;
     return;
@@ -137,10 +159,10 @@ function colony() {
   const production=Sim.production(state,room,local);
   const upgrade=Sim.upgradeCost(room);
   $("#detail").innerHTML=location+`<h2>${spec.name}</h2><p class="muted">Level ${room.level} of 3</p>${cutaway(room.type,room.level,"room-preview")}
-  ${spec.output?`<p><b>${icon(spec.output)} ${production.total} ${Sim.resources[spec.output]}</b> / sol${spec.input?" · Uses "+cost(spec.input):""}</p>`:""}
+  ${spec.output?`<p><b>${icon(spec.output)} ${production.total} ${Sim.resources[spec.output]}</b> / sol${spec.input?" · Uses "+cost(Sim.operatingCost(room)):""}</p>`:""}
   ${spec.beds?`<p>${spec.beds+room.level-1} crew berths</p>`:""}
-  ${room.slots.map((id,slot)=>`<label class="slot"><small>${spec.jobs[slot]} slot</small><select data-slot="${slot}"><option value="">Unassigned</option>
-  ${state.crew.map(person=>{
+  ${room.slots.map((id,slot)=>`<label class="slot"><small>${Sim.jobsFor(room)[slot]} slot</small><select data-slot="${slot}"><option value="">Unassigned</option>
+  ${Sim.candidates(state,room,slot).map(person=>{
     const crew=Sim.member(state,person.id);
     const other=Sim.allRooms(state).find(candidate=>candidate?.slots.includes(person.id));
     const label=safe(crew.name)+" · "+safe(crew.job)+(Sim.away(state,person.id)?" (away)":"")+(other && (other!==room || person.id!==id) ? " (moves from "+Sim.rooms[other.type].name+")":"");
@@ -148,7 +170,8 @@ function colony() {
   }).join("")}</select></label>`).join("")}
   ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
   ${room.type==="hangar"?hangar(selectedRoom):""}
-  ${room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}`;
+  ${room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}
+  <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom))}</p>`;
 }
 
 function hangar(bay) {
@@ -172,6 +195,11 @@ const stageNames={0:"Uncharted",3:"Explored",1:"Surveyed",2:"Developed"};
 function planet() {
   const map=Sim.surface(state.seed);
   const displaySize=camera.size;
+  const target=state.tech.includes("echo")?map.map((type,id)=>({type,id})).filter(({type,id})=>
+    type==="ruin"&&[0,3].includes(state.sectors[id])).sort((a,b)=>{
+      const distance=id=>Math.abs(sectors[id][0]-sectors[homeSector][0])+Math.abs(sectors[id][1]-sectors[homeSector][1]);
+      return distance(a.id)-distance(b.id);
+    })[0]?.id:undefined;
   $("#view").innerHTML=`<div class="pane planet-pane">
   <header class="map-header"><div><p class="eyebrow">PLANETARY CHART · SEED ${safe(state.seed)}</p><h2>Vesper</h2></div>
   <div class="map-tools" aria-label="Map controls">
@@ -181,6 +209,7 @@ function planet() {
     <button data-camera="home">Center on Vesper</button>
   </div></header>
   <p class="muted">Drag or scroll to pan. Chart a route to the frontier, survey its deposits, then develop a settlement.</p>
+  ${target===undefined?"":`<p><button data-signal="${target}">Track nearest relic signal · Sector ${target+1}</button></p>`}
   <div class="planet-viewport" aria-label="Scrollable planetary chart">
     <div class="planet-world" style="--cell:${displaySize}px;width:${planetWidth*displaySize}px;height:${planetHeight*displaySize}px">
       <div class="planet-art" id="atlas-art" aria-hidden="true"></div>
@@ -188,10 +217,11 @@ function planet() {
       ${map.map((type,i)=>{
         const status=state.sectors[i], known=status>0, frontier=Sim.canExplore(state,i);
         const underway=state.missions.some(item=>item.target===i);
-        const label=underway?"Expedition underway":known?Sim.siteName(i)+" · "+stageNames[status]+" · "+Sim.terrain[type]:
+        const signal=state.tech.includes("echo")&&type==="ruin"&&[0,3].includes(status);
+        const label=underway?"Expedition underway":signal?"Relic signal · sector "+(i+1):known?Sim.siteName(i,state)+" · "+stageNames[status]+" · "+Sim.terrain[type]:
           "Sector "+(i+1)+(frontier?" · Exploration frontier":" · Uncharted");
         const [x,y]=sectors[i];
-        const pin=underway?"↗":status===2&&i!==homeSector?"⚑":known?icons[type]:frontier?"?":"";
+        const pin=underway?"↗":signal?"◈":status===2&&i!==homeSector?"⚑":known?icons[type]:frontier?"?":"";
         return `<button class="planet-tile" style="--col:${x};--row:${y};--glyph:${Math.max(7,Math.min(16,displaySize*.47))}px" data-pick-sector="${i}" data-state="${status}" aria-pressed="${i===selectedSector}" aria-label="${safe(label)}" title="${safe(label)}" tabindex="${i===selectedSector?0:-1}">
         ${pin?`<span aria-hidden="true">${pin}</span>`:""}</button>`;
       }).join("")}
@@ -199,7 +229,7 @@ function planet() {
   </div>
   <div class="map-legend"><span>◉ Main settlement</span><span>? Frontier</span><span>⚑ Developed</span><span>↗ Expedition</span><span>${planetWidth*planetHeight} sectors</span></div>
   ${state.missions.length?`<section class="mission-list"><h3>Expeditions underway</h3>${state.missions.map(mission=>
-    `<p>${missionNames[mission.goal]} · ${safe(Sim.siteName(mission.target))} · Returns sol ${mission.arrives}<br><small>${mission.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}
+    `<p>${missionNames[mission.goal]} · ${safe(Sim.siteName(mission.target,state))} · Returns sol ${mission.arrives}<br><small>${mission.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}
   </div>`;
   drawAtlas($("#atlas-art"),map,state.sectors,state.seed);
   const viewport=$(".planet-viewport");
@@ -231,7 +261,7 @@ function planet() {
     selectedSector===homeSector?"The main settlement and landing site.":status===1?surveyResult:
     resource&&type!=="ruin"?`Delivering ${output} ${resource} per sol, plus production from local buildings.`:"Open the settlement to manage buildings and staff.";
   $("#detail").innerHTML=`<p class="eyebrow">SECTOR ${selectedSector+1} · ${stageNames[status].toUpperCase()}</p>
-  <h2>${status?safe(Sim.siteName(selectedSector)):"Uncharted terrain"}</h2>
+  <h2>${status?safe(Sim.siteName(selectedSector,state)):"Uncharted terrain"}</h2>
   ${status&&selectedSector!==homeSector?`<p class="muted">${Sim.terrain[type]}</p>`:""}
   <p>${text}</p>
   ${canCore?`<div class="operation-options">
@@ -285,7 +315,7 @@ function planner(goal,plan) {
       <span>Rover ${id+1}${state.loadouts[id]?.length?" · "+state.loadouts[id].map(part=>Sim.modules[part].name).join(", "):""}</span></label>`).join("")||"<p>No idle rovers. Build a Transport Hangar at Vesper to add one.</p>"}</fieldset>
     <p class="muted">Scouts speed up exploration, Analysts speed up surveys, and Miners speed up development. Tracks help on ice and ridges.</p>
     ${plan?`<p><b>${plan.duration} ${plan.duration===1?"sol":"sols"}</b> · Returns sol ${state.sol+plan.duration}<br>
-    From ${safe(Sim.siteName(plan.route[0]))} · ${plan.distance} tile${plan.distance===1?"":"s"}<br>${cost(plan.supplies)}${Object.keys(plan.bonus).length?"<br>Expected samples · "+cost(plan.bonus):""}</p>`:
+    From ${safe(Sim.siteName(plan.route[0],state))} · ${plan.distance} tile${plan.distance===1?"":"s"}<br>${cost(plan.supplies)}${Object.keys(plan.bonus).length?"<br>Expected samples · "+cost(plan.bonus):""}</p>`:
       "<p>Choose an available team and transport to estimate the trip.</p>"}
     <p>${action("launch",selectedSector,"Dispatch expedition",plan&&Sim.canPay(state,plan.supplies))}</p></section>`;
 }
@@ -330,8 +360,8 @@ function tradeView() {
   const visitors=Sim.visitors(state.sol);
   const next=(Sim.marketWindow(state.sol)+1)*Sim.marketPeriod+1;
   $("#view").innerHTML=`<div class="pane exchange"><p class="eyebrow">VESPER EXCHANGE</p><h2>Trade</h2>
-    ${!tech?`<p>Research <b>Market logistics</b> in the Industrial library to unlock Trade Posts.</p>
-      <p><button data-tech="tradeRoutes">Open research volume</button></p>`:!open?
+    ${!tech?`<p>Research <b>Market logistics</b> in the Industrial research catalogue to unlock Trade Posts.</p>
+      <p><button data-tech="tradeRoutes">Open research dossier</button></p>`:!open?
       "<p>Build a Trade Post and staff an Empath or Scout slot to open the exchange.</p>":
       `<p>Sell resources for Galactic Coin, then spend it with any visiting trader. Quotes and allotments reset on sol ${next}.</p>
       <div class="vendors">${visitors.map(id=>vendor(id)).join("")}</div>`}
@@ -381,8 +411,8 @@ const checkList=items=>`<ul class="requirements">${items.map(({label,ok})=>
 function research() {
   const age=researchEpoch??state.epoch;
   const byAge=Sim.technologies.filter(tech=>tech.epoch===age);
-  const chosen=byAge.find(tech=>tech.id===researchFocus)??byAge.find(tech=>!state.tech.includes(tech.id))??byAge[0];
-  $("#view").innerHTML=library(state,age,chosen,action,cost);
+  const chosen=byAge.find(tech=>tech.id===researchFocus)??byAge.find(tech=>!state.tech.includes(tech.id)&&Sim.eligible(state,tech)&&Sim.techRequirements(state,tech).every(req=>req.ok)&&Sim.canPay(state,tech.cost))??byAge.find(tech=>!state.tech.includes(tech.id))??byAge[0];
+  $("#view").innerHTML=directorate(state,age,chosen,action,cost);
   const gate=Sim.gates[state.epoch];
   const gateItems=Sim.gateRequirements(state);
   const gatePanel=gate?`<section class="campaign-objective"><p class="eyebrow">NEXT EPOCH</p><h2>${Sim.epochs[state.epoch+1]}</h2><p>${gate.desc}</p>
@@ -496,7 +526,7 @@ function render() {
   const forecast=structuredClone(state);
   const shortages=Sim.tick(forecast,true);
   $("#stocks").innerHTML=Object.entries(Sim.resources)
-    .filter(([id])=>id==="fuel"?state.epoch>=2:id==="flux"?state.epoch>=4:id==="coin"?state.tech.includes("tradeRoutes")||state.resources.coin>0:true)
+    .filter(([id])=>id==="fuel"?state.epoch>=2:id==="flux"?state.epoch>=4:id==="coin"?state.tech.includes("tradeRoutes")||state.resources.coin>0:id==="spice"||id==="roverKit"?state.tech.includes("craftGoods"):id==="shipKit"?state.tech.includes("shipGoods"):true)
     .map(([id,label])=>{
     const delta=forecast.resources[id]-state.resources[id];
     return `<div class="stock"><span>${icon(id)} ${label}</span><strong>${state.resources[id]}</strong>
@@ -515,7 +545,7 @@ function render() {
 document.addEventListener("click",event=>{
   const button=event.target.closest("button");
   if(!button || button.disabled) return;
-  const {view,speed:newSpeed,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
+  const {view,speed:newSpeed,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
   if(button.hasAttribute("data-difficulty-open")) {openDifficulty();return;}
   if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
   if(button.id==="enter") {
@@ -561,6 +591,9 @@ document.addEventListener("click",event=>{
     researchFocus=tech;
     researchEpoch=Sim.technologies.find(item=>item.id===tech).epoch;
   }
+  else if(signal!==undefined) {
+    selectedSector=Number(signal);camera.center=sectors[selectedSector].map(n=>n+.5);party=[];transport=[];deepTask=false;
+  }
   else if(deal!==undefined) Sim.trade(state,Number(trader),commodity,deal,Number(quantity));
   else if(destination!==undefined) {destinationFocus=Number(destination);flightCrew=[];}
   else if(operation!==undefined) {deepTask=operation==="core";party=[];transport=[];}
@@ -572,6 +605,14 @@ document.addEventListener("click",event=>{
     Sim.requestRecruit(state,$("#recruit-role").value,$("#recruit-origin").value);
   } else if(name==="advance") {
     if(Sim.act(state,name,0)) {researchEpoch=null;researchFocus="";}
+  } else if(name==="expand-district") {
+    const firstBay=Sim.layout(state,selectedSite).length;
+    if(Sim.act(state,name,0,value,selectedSite)) selectedRoom=firstBay;
+  } else if(name==="rename") {
+    const title=prompt("Settlement name (up to 40 characters)",Sim.siteName(selectedSite,state));
+    if(title?.trim()) Sim.act(state,"rename",0,title.slice(0,40),selectedSite);
+  } else if(name==="scrap") {
+    if(confirm("Scrap this building and release its workers?")) Sim.act(state,"scrap",Number(index),undefined,selectedSite);
   } else if(name==="leader") {
     selectedBrief=Sim.dialogue(state)[Number(index)].id;
     Sim.act(state,name,Number(index),Number(value));

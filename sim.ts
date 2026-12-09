@@ -1,5 +1,5 @@
 import {electionInterval, reliefCost, foundingGovernment, marketWindow, marketPeriod, marketLot, marketLimit, traders, visitors, quote, type Government, type Market} from "./civil.ts";
-import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks} from "./world.ts";
+import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks, seededRandom} from "./world.ts";
 
 import {epochs as eras, technologies, gates, destinations, orbitalSiteBase, charters, campaignBriefs, type Stocks, type Technology} from "./campaign.ts";
 
@@ -20,17 +20,27 @@ const modules: Record<string,{name:string; desc:string; cost:Stocks; slot:string
 };
 
 type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:string; output?:string; base?:number; input?:Stocks; epoch?:number; tech?:string; orbit?:"only"|"never"};
-type Room = {type:string; level:number; slots:(number|null)[]};
+type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks};
 type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number};
 type Person = {id:number; xp:number; ascended:boolean};
 type Assignment = {slot:number; id:number|null};
 type RecruitmentRequest={job:string; kind:string; due:number};
-export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
+const districts={
+  industrial:{name:"Industrial district",epoch:1,tiles:12,terrain:"ridge",count:3,cost:{ore:80,alloy:45,power:25},
+    buildings:["mine","forge","refinery","roverWorks","synthforge","shipWorks","solar"]},
+  civic:{name:"Civic district",epoch:1,tiles:10,terrain:"ice",count:2,cost:{food:55,alloy:35,coin:60},
+    buildings:["hab","farm","dome","tavern","tradepost","embassy"]},
+  research:{name:"Research district",epoch:2,tiles:18,terrain:"ruin",count:2,cost:{alloy:60,power:45,coin:120},
+    buildings:["lab","relay","fluxLab","archive"]}
+};
+type District=keyof typeof districts;
+const districtSize=4;
+export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
   seed:string; recruitment:{cycle:number;nextId:number; offers:(Settler & {id:number; priorityUntil?:number})[];request?:RecruitmentRequest}; generated:Record<number,Settler>; missions:Mission[]; loadouts:Loadout; leader:Record<string,number>; firstReturn:boolean; crew:Person[]; sectors:number[]; tech:string[]; complete:boolean; conversations:Record<number,number>; log:{sol:number;text:string}[]};
 "use strict";
 
 export const Sim = (() => {
-  const resources: Record<string,string> = {ore:"Ore", ice:"Ice", food:"Food", power:"Power", science:"Science", alloy:"Alloy", relic:"Relics", fuel:"Fuel", flux:"Flux", coin:"Galactic Coin"};
+  const resources: Record<string,string> = {ore:"Ore", ice:"Ice", food:"Food", power:"Power", science:"Science", alloy:"Alloy", relic:"Relics", fuel:"Fuel", flux:"Flux", coin:"Galactic Coin", spice:"Spices", roverKit:"Rover kits", shipKit:"Ship components"};
   const epochs=eras.map(era=>era.name);
   const easySupplies:Stocks={ore:18,ice:18,food:24,power:20,alloy:10};
   const classes = ["Engineer", "Miner", "Grower", "Analyst", "Scout", "Empath"];
@@ -50,6 +60,10 @@ export const Sim = (() => {
     forge: {name:"Forge", cost:{ore:12,power:4}, jobs:["Engineer","Miner"], output:"alloy", base:1, input:{ore:3,power:2}, epoch:1},
     hangar: {name:"Transport Hangar", cost:{ore:12,alloy:4}, jobs:[], desc:"Houses one rover per level. Fit modules from the hangar panel."},
     dome: {name:"Garden Dome", cost:{alloy:8,ore:6}, jobs:["Grower","Empath"], output:"food", base:5, input:{ice:1,power:2}, beds:2, epoch:1},
+    tavern:{name:"Common Room & Tavern",cost:{ore:8,alloy:3},jobs:["Empath","Grower"],desc:"Serves communal drinks and meals. Uses 2 Food and 1 Ice per sol when staffed.",epoch:1,tech:"hospitality"},
+    spiceGarden:{name:"Spice Garden",cost:{alloy:5,ore:6},jobs:["Grower","Analyst"],output:"spice",base:2,input:{ice:2,power:1},epoch:1,tech:"craftGoods"},
+    roverWorks:{name:"Rover Workshop",cost:{ore:10,alloy:6},jobs:["Engineer","Miner"],output:"roverKit",base:1,input:{ore:4,alloy:2,power:2},epoch:1,tech:"craftGoods"},
+    shipWorks:{name:"Ship Fittings Yard",cost:{alloy:12,ore:10},jobs:["Engineer","Analyst"],output:"shipKit",base:1,input:{alloy:4,fuel:2,power:4},epoch:3,tech:"shipGoods"},
     tradepost: {name:"Trade Post",cost:{ore:10,alloy:4},jobs:["Empath","Scout"],desc:"Staff to open the exchange to visiting traders.",epoch:1,tech:"tradeRoutes"},
     relay: {name:"Resonance Relay", cost:{alloy:9,ore:8}, jobs:["Analyst","Empath"], output:"science", base:5, input:{power:3}, epoch:2},
     refinery: {name:"Propellant Refinery",cost:{alloy:7,ore:8},jobs:["Engineer","Grower"],output:"fuel",base:3,input:{ice:3,power:4},epoch:2,tech:"propellant"},
@@ -77,7 +91,7 @@ export const Sim = (() => {
 
   const ascensionCost = {science:18,relic:1};
   const goal = {science:30,relic:1};
-  const roomOrder = ["solar","mine","forge","farm","dome","refinery","synthforge","lab","relay","fluxLab","archive"];
+  const roomOrder = ["solar","mine","forge","farm","dome","refinery","synthforge","lab","relay","fluxLab","archive","spiceGarden","roverWorks","shipWorks"];
   const newRoom = (type: string, ...slots: number[]): Room => ({type, level:1, slots:rooms[type].jobs.map((_, slot) => slots[slot] ?? null)});
   function fresh(seed=crypto.randomUUID().slice(0,8).toUpperCase(), difficulty:Difficulty="standard"): Colony {
     const state: Colony = {
@@ -116,16 +130,46 @@ export const Sim = (() => {
   const layout = (state:Colony,site:number) => site===homeSector?state.rooms:state.sites[site];
   const layouts = (state:Colony) => [state.rooms,...Object.values(state.sites)];
   const allRooms = (state:Colony) => layouts(state).flat();
-  const siteName = (site:number) => destinations[site-orbitalSiteBase]?.name??landmarks.get(site)??"Sector "+(site+1);
+  const siteName = (site:number,state?:Colony) => state?.siteNames?.[site]??destinations[site-orbitalSiteBase]?.name??landmarks.get(site)??"Sector "+(site+1);
   const capacity = (state: Colony) => allRooms(state).reduce((sum,room)=>sum+(room ? (rooms[room.type].beds||0)+(rooms[room.type].beds ? room.level-1 : 0) : 0),
     1+Number(state.tech.includes("habSystems"))*2+Number(state.tech.includes("orbHab"))*3+
       Object.values(state.campaign.charters).filter(charter=>charter==="habitat").length*2);
+  const jobsFor=(room:Room)=>room.level===3&&rooms[room.type].output?
+    [...rooms[room.type].jobs,rooms[room.type].jobs[0]]:rooms[room.type].jobs;
+  function operatingCost(room:Room):Stocks {
+    return Object.fromEntries(Object.entries(rooms[room.type].input??{}).map(([id,value])=>
+      [id,value+room.level-1]));
+  }
+  function aptitudes(state:Colony,id:number) {
+    const {name,job,kind}=member(state,id);
+    const rand=seededRandom(state.seed+"/aptitude/"+id+"/"+name);
+    return {
+      Analysis: 8+Math.floor(rand()*5)+Number(["Analyst","Engineer"].includes(job))*3+Number(kind==="Synth")*2,
+      Dexterity: 8+Math.floor(rand()*5)+Number(["Scout","Miner","Grower"].includes(job))*3+Number(kind==="Cyborg")*2,
+      Rapport: 8+Math.floor(rand()*5)+Number(job==="Empath")*3+Number(kind==="Vesperan")*2
+    };
+  }
+  function aptitudeBonus(state:Colony,id:number,job:string) {
+    const score=aptitudes(state,id);
+    const value=job==="Empath"?score.Rapport:["Analyst","Engineer"].includes(job)?score.Analysis:score.Dexterity;
+    return Math.max(0,Math.floor((value-10)/3));
+  }
+  function candidates(state:Colony,room:Room,slot:number) {
+    const job=jobsFor(room)[slot];
+    const assigned=new Set(allRooms(state).flatMap(room=>room?.slots??[]));
+    const rank=(id:number)=>[Number(away(state,id)),Number(member(state,id).job!==job),Number(assigned.has(id)), -aptitudeBonus(state,id,job)];
+    return [...state.crew].sort((a,b)=>{
+      const order=rank(a.id), other=rank(b.id);
+      for(const [i,n] of order.entries()) if(n!==other[i]) return n-other[i];
+      return b.xp-a.xp||a.id-b.id;
+    });
+  }
   function production(state: Colony,room: Room,siteRooms=state.rooms) {
     const spec=rooms[room.type];
     const available=room.slots.map(id=>id!==null && !away(state,id) ? id : null);
     const staffed=available.filter(id=>id!==null);
     if (!spec.output || (!staffed.length && room.type!=="solar")) return {total:0, bonuses:[]};
-    let total=(spec.base??0)+room.level-1;
+    let total=(spec.base??0)+(room.level-1)*2;
     const bonuses=[];
     for (const [slot,id] of available.entries()) {
       if(id===null) continue;
@@ -133,18 +177,20 @@ export const Sim = (() => {
       if(!person) continue;
       const {job,trait,name}=member(state,id);
       const origin=kind(state,person);
-      const specialist=spec.jobs[slot]===job;
+      const specialist=jobsFor(room)[slot]===job;
       const speciesBonus=(origin==="Cyborg" && ["mine","solar","forge"].includes(room.type)) ||
         (origin==="Synth" && ["lab","forge","relay"].includes(room.type)) || (origin==="Vesperan" && staffed.length>1);
       const traitBonus=(trait==="Precise" && specialist) || (trait==="Resourceful" && spec.output==="food") ||
         (trait==="Curious" && spec.output==="science") || (trait==="Deliberate" && spec.output==="ore");
-      total+=1;
+      const aptitude=aptitudeBonus(state,id,jobsFor(room)[slot]);
+      total+=1+aptitude;
+      if(aptitude) bonuses.push(name+" · aptitude +"+aptitude);
       if(specialist) { total+=level(person); bonuses.push(name+" · matching slot +"+level(person)); }
       if(speciesBonus) { total++; bonuses.push(name+" · "+origin+" +1"); }
       if(origin==="Resonant" && ["relay","dome"].includes(room.type)) { total+=2; bonuses.push(name+" · resonance +2"); }
       if(traitBonus) { total++; bonuses.push(name+" · "+trait+" +1"); }
     }
-    if(available.every((id,i)=>id!==null && member(state,id).job===spec.jobs[i])) {
+    if(available.every((id,i)=>id!==null && member(state,id).job===jobsFor(room)[i])) {
       total+=2; bonuses.push("Complementary specialists +2");
     }
     const position=siteRooms.indexOf(room);
@@ -164,9 +210,13 @@ export const Sim = (() => {
     return {total,bonuses};
   }
   const upkeep = (state: Colony) => ({food:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)!=="Synth").length, power:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)==="Synth").length, ice:1});
-  function tick(state: Colony, forecast=false) {
+  function tick(state: Colony, forecast=false, usage?:Stocks) {
     state.sol++;
     const active=new Set();
+    function consume(inputs:Stocks) {
+      transfer(state,inputs,-1);
+      if(usage) for(const [id,n] of Object.entries(inputs)) usage[id]=(usage[id]??0)+n;
+    }
     const map=surface(state.seed);
     for(const [i,status] of state.sectors.entries()) {
       if(status!==2 || i===homeSector) continue;
@@ -184,20 +234,22 @@ export const Sim = (() => {
         for(const room of siteRooms.filter((item): item is Room=>item?.type===type)) {
           const spec=rooms[type];
           const {total}=production(state,room,siteRooms);
-          if(!spec.output || !total || !canPay(state,spec.input||{})) continue;
-          transfer(state,spec.input||{},-1);
+          if(!spec.output || !total || !canPay(state,operatingCost(room))) continue;
+          consume(operatingCost(room));
           state.resources[spec.output]+=total;
           room.slots.filter(id=>id!==null&&!away(state,id)).forEach(id=>active.add(id));
         }
       }
     }
     const needs: Stocks=upkeep(state);
+    const tavern=staffedType(state,"tavern")&&canPay(state,{food:needs.food+2,ice:needs.ice+1});
+    if(tavern) consume({food:2,ice:1});
     const shortage=Object.keys(needs).filter(key=>state.resources[key]<needs[key]);
-    for(const [key,amount] of Object.entries(needs)) state.resources[key]=Math.max(0,state.resources[key]-amount);
+    consume(Object.fromEntries(Object.entries(needs).map(([id,n])=>[id,Math.min(n,state.resources[id])])));
     resolveMissions(state);
     resolveFlights(state);
     if(forecast) return shortage;
-    govern(state,shortage);
+    govern(state,shortage,tavern);
     refreshOffers(state);
     if(shortage.length) note(state,"Rationing "+shortage.map(key=>resources[key]).join(" and ")+". The crew earns no experience this sol.");
     else for(const person of state.crew) {
@@ -328,14 +380,14 @@ export const Sim = (() => {
       const sector=mission.target+1;
       if(mission.goal==="core") {
         state.campaign.core=true;
-        note(state,"A crew returned from below "+siteName(mission.target)+" with a resonant core.");
+        note(state,"A crew returned from below "+siteName(mission.target,state)+" with a resonant core.");
       } else if(mission.goal==="outpost") {
         state.sectors[mission.target]=2;
         state.sites[mission.target]=Array<Room|null>(8).fill(null);
-        note(state,siteName(mission.target)+" has been developed. Its settlement tab is open.");
+        note(state,siteName(mission.target,state)+" has been developed. Its settlement tab is open.");
       } else if(mission.goal==="explore") {
         state.sectors[mission.target]=3;
-        note(state,"Expedition charted "+siteName(mission.target)+". A survey can now identify deposits.");
+        note(state,"Expedition charted "+siteName(mission.target,state)+". A survey can now identify deposits.");
       } else {
         state.sectors[mission.target]=1;
         const relic=terrainType==="ruin";
@@ -375,9 +427,9 @@ export const Sim = (() => {
       note(state,member(state,government.leader).name+" took command "+(type==="election"?"in the annual election.":"after a vote of no confidence."));
     } else note(state,member(state,former).name+" retained command in the annual election.");
   }
-  function govern(state:Colony,shortage:string[]) {
+  function govern(state:Colony,shortage:string[],tavern:boolean) {
     const government=state.government;
-    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,0);
+    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,Number(tavern)*2);
     government.happiness=Math.max(0,Math.min(100,government.happiness+change));
     government.distressSols=government.happiness<=25?government.distressSols+1:0;
     if(state.sol>=government.nextElection) {
@@ -434,6 +486,10 @@ export const Sim = (() => {
         options:["Meet with the off-shift crew.","Start by checking supply reserves."],
         replies:["I’ll make time before the next handover.","I’ll ask each settlement to send in its numbers."]});
     }
+    if(state.tech.includes("echo")) available.push({id:"archive-echo",title:"The Basin Register",
+      line:"The new correlation ledger flags the same signal beneath several ruins. Compare two survey logs before deciding which site deserves a crew.",
+      options:["Send the survey logs to all settlements.","Give the field crews the first briefing."],
+      replies:["I’ll circulate the register with each observation dated.","I’ll ask the next crew to annotate the chart on their return."]});
     const month=Math.floor((state.sol-1)/28);
     for(let i=Math.max(1,month-11);i<=month;i++) {
       available.push({id:"month-"+i,title:"Month "+(i+1)+" briefing",...monthlyReports[(i-1)%monthlyReports.length]});
@@ -485,9 +541,30 @@ export const Sim = (() => {
       {label:"Staff a Quantum Archive",ok:staffedType(state,"archive")},
       {label:"Adopt charters at four offworld settlements",ok:Object.keys(state.campaign.charters).length>=4}];
   }
-  function canBuild(state:Colony,type:string,site:number) {
+  const baseBays=(site:number)=>site===homeSector?12:8;
+  const siteDistricts=(state:Colony,site:number)=>state.districtPlans?.[site]??[];
+  function districtRequirements(state:Colony,id:District) {
+    const district=districts[id];
+    const map=surface(state.seed);
+    const explored=state.sectors.filter(status=>status>0).length;
+    const surveyed=map.filter((terrain,index)=>terrain===district.terrain&&[1,2].includes(state.sectors[index])).length;
+    return [
+      {label:epochs[district.epoch]+" epoch",ok:state.epoch>=district.epoch},
+      {label:"Charted tiles "+explored+" / "+district.tiles,ok:explored>=district.tiles},
+      {label:district.terrain+" tiles surveyed "+surveyed+" / "+district.count,ok:surveyed>=district.count}
+    ];
+  }
+  function districtAt(state:Colony,site:number,bay:number) {
+    return siteDistricts(state,site)[Math.floor((bay-baseBays(site))/districtSize)];
+  }
+  function coinResearchCost(tech:Technology):Stocks {
+    const {science,...materials}=tech.cost;
+    return {...materials,coin:20+(science??0)*8};
+  }
+  function canBuild(state:Colony,type:string,site:number,bay?:number) {
+    const district=bay===undefined?undefined:districtAt(state,site,bay);
     const room=rooms[type];
-    return !!room && (type!=="hangar"||site===homeSector) &&
+    return !!room && (!district||districts[district].buildings.includes(type)) && (type!=="hangar"||site===homeSector) &&
       (room.orbit!=="only"||site>=orbitalSiteBase) && (room.orbit!=="never"||site<orbitalSiteBase) &&
       eligible(state,room) && (!room.tech||state.tech.includes(room.tech));
   }
@@ -539,6 +616,19 @@ export const Sim = (() => {
     }
     state.campaign.flights=state.campaign.flights.filter(item=>item.arrives>state.sol);
   }
+  function invested(room:Room):Stocks {
+    if(room.invested) return {...room.invested};
+    const value={...rooms[room.type].cost};
+    for(let level=1;level<room.level;level++) {
+      value.alloy=(value.alloy??0)+level*3;
+      value.ore=(value.ore??0)+level*2;
+    }
+    return value;
+  }
+  const scrapValue=(room:Room):Stocks=>Object.fromEntries(Object.entries(invested(room))
+    .filter(([,n])=>n>=2).map(([id,n])=>[id,Math.floor(n/2)]));
+  const canScrap=(state:Colony,room:Room,index:number)=>room.type!=="hangar"||
+    !fleet(state).some(id=>Math.floor(id/3)===index&&inUse(state,id));
   const upgradeCost = (room: Room) => ({alloy:room.level*3,ore:room.level*2});
   const eligible = (state: Colony,item: {epoch?:number}) => state.epoch>=(item.epoch||0);
   function act(state: Colony, action: string, index: number, value?: string | number | Assignment, site=homeSector) {
@@ -552,9 +642,31 @@ export const Sim = (() => {
     };
     switch(action) {
       case "build":
-        if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site) || !spend(rooms[value].cost)) return false;
-        siteRooms[index]=newRoom(value);
-        note(state,rooms[value].name+" completed at "+siteName(site)+".");
+        if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site,index) || !spend(rooms[value].cost)) return false;
+        siteRooms[index]={...newRoom(value),invested:{...rooms[value].cost}};
+        note(state,rooms[value].name+" completed at "+siteName(site,state)+".");
+        break;
+      case "expand-district": {
+        if(typeof value!=="string"||!Object.hasOwn(districts,value)) return false;
+        const id=value as District;
+        if(siteDistricts(state,site).includes(id)||districtRequirements(state,id).some(req=>!req.ok)||
+           !spend(districts[id].cost)) return false;
+        const plans=state.districtPlans??={};
+        (plans[site]??=[]).push(id);
+        siteRooms.push(...Array<null>(districtSize).fill(null));
+        note(state,districts[id].name+" opened at "+siteName(site,state)+".");
+        break;
+      }
+      case "rename":
+        if(typeof value!=="string"||!value.trim()||value.trim().length>40) return false;
+        (state.siteNames??={})[site]=value.trim();
+        break;
+      case "scrap":
+        if(!room||!canScrap(state,room,index)) return false;
+        transfer(state,scrapValue(room),1);
+        if(room.type==="hangar") for(let slot=0;slot<3;slot++) delete state.loadouts[index*3+slot];
+        siteRooms[index]=null;
+        note(state,rooms[room.type].name+" scrapped at "+siteName(site,state)+".");
         break;
       case "assign": {
         if(!value || typeof value!=="object") return false;
@@ -568,7 +680,10 @@ export const Sim = (() => {
       }
       case "upgrade":
         if(!room || room.level>=3 || !spend(upgradeCost(room))) return false;
+        room.invested=invested(room);
+        for(const [id,n] of Object.entries(upgradeCost(room))) room.invested[id]=(room.invested[id]??0)+n;
         room.level++;
+        if(jobsFor(room).length>room.slots.length) room.slots.push(null);
         break;
       case "fit": {
         if(typeof value!=="string" || !Object.hasOwn(modules,value) ||
@@ -593,9 +708,12 @@ export const Sim = (() => {
         note(state,candidate.name+" joined the colony.");
         break;
       }
+      case "research-coin":
       case "research": {
         const tech=technologies[index];
-        if(!tech || state.tech.includes(tech.id) || !eligible(state,tech) || techRequirements(state,tech).some(item=>!item.ok) || !spend(tech.cost)) return false;
+        if(!tech || state.tech.includes(tech.id) || !eligible(state,tech) || techRequirements(state,tech).some(item=>!item.ok)) return false;
+        if(action==="research-coin"&&!state.tech.includes("tradeRoutes")) return false;
+        if(!spend(action==="research-coin"?coinResearchCost(tech):tech.cost)) return false;
         state.tech.push(tech.id);
         note(state,"Research complete · "+tech.name+".");
         break;
@@ -651,6 +769,8 @@ export const Sim = (() => {
   function valid(state: Colony): boolean {
     if(!state || typeof state.seed!=="string" || !state.seed.length || state.seed.length>40) return false;
     const map=surface(state.seed);
+    if(state.siteNames!==undefined&&(!state.siteNames||!Object.entries(state.siteNames).every(([id,name])=>
+      Number.isInteger(Number(id))&&(Number(id)===homeSector||Object.hasOwn(state.sites??{},id))&&typeof name==="string"&&name.trim().length>0&&name.length<=40))) return false;
     const government=state.government;
     const market=state.market;
     if(!government||!Number.isInteger(government.leader)||!Number.isInteger(government.happiness)||
@@ -680,16 +800,26 @@ export const Sim = (() => {
         Object.entries(offer.cost).every(([key,amount])=>Object.hasOwn(resources,key)&&Number.isSafeInteger(amount)&&amount>0)) ||
       new Set(state.recruitment.offers.map(offer=>offer.id)).size!==state.recruitment.offers.length ||
       !Array.isArray(state.missions)) return false;
+    if(state.districtPlans!==undefined&&(!state.districtPlans||!Object.entries(state.districtPlans).every(([key,ids])=>{
+      const site=Number(key);
+      const bays=layout(state,site);
+      return String(site)===key&&Array.isArray(bays)&&Array.isArray(ids)&&new Set(ids).size===ids.length&&
+        ids.every(id=>Object.hasOwn(districts,id)&&state.epoch>=districts[id].epoch)&&
+        bays.slice(baseBays(site)).every((room,index)=>{
+          const id=ids[Math.floor(index/districtSize)];
+          return room===null||(room&&districts[id]?.buildings.includes(room.type));
+        });
+    }))) return false;
     if(!state || state.version!==1 || !["easy","standard"].includes(state.difficulty) || typeof state.aidReceived!=="boolean" || !Number.isSafeInteger(state.sol) || state.sol<1 ||
        !Number.isInteger(state.epoch) || !epochs[state.epoch] || typeof state.complete!=="boolean" ||
        !Object.keys(resources).every(key=>Number.isSafeInteger(state.resources?.[key]) && state.resources[key]>=0) ||
-       !Array.isArray(state.crew) || !Array.isArray(state.rooms) || state.rooms.length!==12 ||
+       !Array.isArray(state.crew) || !Array.isArray(state.rooms) || state.rooms.length!==baseBays(homeSector)+districtSize*siteDistricts(state,homeSector).length ||
        !Array.isArray(state.sectors) || state.sectors.length!==map.length ||
        !state.sites || !state.sectors.every((value,i)=>[0,1,2,3].includes(value) && (i===homeSector ? value===2 :
           (value===2)===Object.hasOwn(state.sites,i))) ||
        !destinations.every((_,id)=>(campaign.status[id]===2)===Object.hasOwn(state.sites,orbitalSiteBase+id)) ||
        !Object.entries(state.sites).every(([id,bays])=>/^[0-9]+$/.test(id) &&
-          Number(id)!==homeSector && (Number(id)>=orbitalSiteBase?campaign.status[Number(id)-orbitalSiteBase]===2:state.sectors[Number(id)]===2) && Array.isArray(bays) && bays.length===8 &&
+          Number(id)!==homeSector && (Number(id)>=orbitalSiteBase?campaign.status[Number(id)-orbitalSiteBase]===2:state.sectors[Number(id)]===2) && Array.isArray(bays) && bays.length===baseBays(Number(id))+districtSize*siteDistricts(state,Number(id)).length &&
           bays.every(room=>room?.type!=="hangar")) ||
        !Array.isArray(state.tech) || !state.tech.every(id=>technologies.some(tech=>tech.id===id)) ||
        (state.conversations!==undefined && (!state.conversations || Array.isArray(state.conversations) ||
@@ -711,7 +841,7 @@ export const Sim = (() => {
     for(const room of allRooms(state)) {
       if(room===null) continue;
       if(!room || !Object.hasOwn(rooms,room.type) || !eligible(state,rooms[room.type]) ||
-         ![1,2,3].includes(room.level) || !Array.isArray(room.slots) || room.slots.length!==rooms[room.type].jobs.length) return false;
+         ![1,2,3].includes(room.level) || !Array.isArray(room.slots) || room.slots.length!==jobsFor(room).length || (room.invested!==undefined&&(!room.invested||!Object.entries(room.invested).every(([id,n])=>Object.hasOwn(resources,id)&&Number.isSafeInteger(n)&&n>=0)))) return false;
       for(const id of room.slots) {
         if(id===null) continue;
         if(!ids.has(id) || assigned.has(id)) return false;
@@ -765,11 +895,16 @@ export const Sim = (() => {
     const campaign=data.campaign??newCampaign();
     const difficulty=data.difficulty??"standard";
     const aidReceived=data.aidReceived??false;
-    const resources={fuel:0,flux:0,coin:0,...data.resources};
+    const resources={fuel:0,flux:0,coin:0,spice:0,roverKit:0,shipKit:0,...data.resources};
+    const upgradeSlots=(layout:Colony["rooms"])=>Array.isArray(layout)?layout.map(room=>{
+      if(!room||room.level!==3||!rooms[room.type]?.output||!Array.isArray(room.slots)||room.slots.length!==rooms[room.type].jobs.length) return room;
+      return {...room,slots:[...room.slots,null]};
+    }):layout;
+    const migratedRooms=upgradeSlots(data.rooms);
     const government=data.government??foundingGovernment(data.sol);
     const market=data.market??{period:0,used:{}};
     if(data.seed!==undefined && data.sites!==undefined) {
-      const updated={...data,campaign,resources,difficulty,aidReceived,government,market};
+      const updated={...data,rooms:migratedRooms,sites:Object.fromEntries(Object.entries(data.sites).map(([id,bays])=>[id,upgradeSlots(bays)])),campaign,resources,difficulty,aidReceived,government,market};
       return valid(updated)?updated:undefined;
     }
     if(data.sectors.length!==localCount) return;
@@ -779,7 +914,7 @@ export const Sim = (() => {
     for(const [id,status] of regions.entries()) {
       if(id!==homeSector && status===2) sites[id]=Array<Room|null>(8).fill(null);
     }
-    const legacy:Colony={...data,campaign,resources,difficulty,aidReceived,government,market,seed,sites,sectors:regions,generated:data.generated??{},missions:data.missions??[],
+    const legacy:Colony={...data,rooms:migratedRooms,campaign,resources,difficulty,aidReceived,government,market,seed,sites,sectors:regions,generated:data.generated??{},missions:data.missions??[],
       loadouts:data.loadouts??{},firstReturn:data.firstReturn??false,
       leader:data.leader??(data.conversations?.[0]===undefined?{}:{landing:data.conversations[0]}),
       conversations:data.conversations??{},recruitment:data.recruitment??{cycle:-1,nextId:9,offers:[]}};
@@ -788,7 +923,7 @@ export const Sim = (() => {
     return legacy;
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
-    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
+    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
     contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 

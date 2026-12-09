@@ -14,12 +14,12 @@ export const marketLot=5;
 export const marketLimit=20;
 export type Market={period:number;used:Record<string,number>};
 export const traders=[
-  {name:"Lark Provisioners",from:"Independent supply ship",note:"Pays best for Ore. Usually cheaper on Food and Ice.",sells:["food","ice","power","alloy"],buys:["ore","alloy","food","ice"],favours:"ore",discount:"food"},
-  {name:"Kestrel Salvage",from:"Belt recycling cooperative",note:"Offers cheap Alloy and buys surplus Power.",sells:["alloy","ore","food","power"],buys:["power","ore","ice","alloy"],favours:"power",discount:"alloy"},
-  {name:"Far Harbour Exchange",from:"Long-haul commodities guild",note:"Looks for Ice and carries fuel when orbital trade opens.",sells:["ice","food","ore","fuel"],buys:["ice","food","alloy","fuel","flux"],favours:"ice",discount:"ice"}
+  {name:"Lark Provisioners",from:"Independent supply ship",note:"Pays best for Ore. Usually cheaper on Food and Ice.",sells:["food","ice","power","alloy"],buys:["ore","alloy","food","ice","spice"],favours:"ore",discount:"food"},
+  {name:"Kestrel Salvage",from:"Belt recycling cooperative",note:"Offers cheap Alloy and buys surplus Power.",sells:["alloy","ore","food","power"],buys:["power","ore","ice","alloy","roverKit"],favours:"power",discount:"alloy"},
+  {name:"Far Harbour Exchange",from:"Long-haul commodities guild",note:"Looks for Ice and carries fuel when orbital trade opens.",sells:["ice","food","ore","fuel"],buys:["ice","food","alloy","fuel","flux","spice","shipKit"],favours:"ice",discount:"ice"}
 ];
-const prices:Record<string,number>={ore:3,ice:3,food:4,power:4,alloy:7,fuel:8,flux:12};
-const minimumEpoch:Record<string,number>={fuel:2,flux:4};
+const prices:Record<string,number>={ore:3,ice:3,food:4,power:4,alloy:7,fuel:8,flux:12,spice:8,roverKit:17,shipKit:27};
+const minimumEpoch:Record<string,number>={fuel:2,flux:4,spice:1,roverKit:1,shipKit:3};
 export function marketWindow(sol:number){return Math.floor((sol-1)/marketPeriod);}
 export function visitors(sol:number){
   const window=marketWindow(sol);
