@@ -82,3 +82,11 @@ In the Industrial epoch, research **Market logistics**, build a **Trade Post**, 
 From PowerShell with Node 26 installed, run `./balance.ps1 -Sols 60 -RepeatPercent 15 -DistancePercent 8`. Add `-Save path-to-export.json` to test a copy of an existing colony. The script runs the game simulation offline and prints JSON for baseline, repeat premium, and repeat plus hauling premium. It reports construction spending, calendar waits, rationing, and average operating consumption per sol. It never writes to the save.
 
 The experimental policy charges each additional building of the same type within a settlement, plus a hauling premium per tile from Vesper or the nearest other developed site with a Habitat. Habitats stand in for supply depots in the experiment. The scripted build order keeps existing staff assignments fixed so all three curves can be compared under the same policy.
+
+## Turns and colony projects
+
+Choose **One sol** or **One week** beside End Turn. A week runs seven daily updates in sequence. Auto speed remains available for single-sol playback.
+
+In Research Directorate, choose a research goal to direct newly produced points into it. Unallocated Science stays in the stockpile. Project progress and paid materials are retained when you switch goals. Coin commissions still take time and progress while selected. Epoch commissioning is paid in two instalments with a waiting period before the final payment.
+
+Orbital unlocks Specialist Academies and seven-sol salvage contracts. Training takes a colonist off duty and grants a permanent aptitude point. Salvage stakes are spent at departure, and the outcome is fixed then. Established building designs become cheaper in later epochs. Advanced alternatives require more materials and operating supplies. After ratifying the Concord, the relief network can consume supplies each sol to build a delivery record across the three galaxies.

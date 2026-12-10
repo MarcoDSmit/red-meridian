@@ -80,6 +80,8 @@ function Dossier({state,selected}:Props) {
       <p className="muted">{kind} · {trait} · {person.xp} XP</p>
     </div></div>
     <p>{bio}</p>
+    <p><small>Approval {Sim.individualApproval(state,id)}% · {Object.entries(Sim.convictions(state,id)).map(([key,value])=>key+" "+value+"/4").join(" · ")}</small></p>
+    <p><small>Worldview · {Object.values(Sim.crewWorldview(state,id)).join(" / ")}</small></p>
     <p><small>{Object.entries(Sim.aptitudes(state,id)).map(([key,value])=>key+" "+value).join(" · ")}</small></p>
     {state.tech.includes("resonanceStudies") && !person.ascended && <p><button data-action="ascend" data-index={id} disabled={Sim.level(person)<3 || !Sim.canPay(state,Sim.ascensionCost)}>Transcend · {<Amounts values={Sim.ascensionCost}/>}</button><br/><small>Requires level 3.</small></p>}
     <p><small>Colony upkeep · {<Amounts values={needs}/>} per sol. Active crew gain XP when all rations are met.</small></p>

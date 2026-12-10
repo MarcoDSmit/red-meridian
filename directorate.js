@@ -18,13 +18,20 @@ function node(state,tech,selected=false) {
 
 export function directorate(state,age,chosen,action,cost) {
   const era=Sim.eras[age];
-  const projects=Sim.technologies.filter(tech=>tech.epoch===age);
+  const epochProjects=Sim.technologies.filter(tech=>tech.epoch===age);
   const phase=status(state,chosen);
   const index=Sim.technologies.indexOf(chosen);
   const proceeds=Sim.technologies.filter(tech=>tech.requires.includes(chosen.id));
   const evidence=Sim.techRequirements(state,chosen).slice(chosen.requires.length);
   const coin=Sim.coinResearchCost(chosen);
-  const branchNames=[...new Set(projects.map(tech=>tech.branch))];
+  const projects=Sim.projectState(state);
+  const active=projects.research===chosen.id;
+  const progress=projects.progress[chosen.id]??0;
+  const points=Sim.researchPoints(chosen);
+  const paid=Object.hasOwn(projects.progress,chosen.id);
+  const materials=paid?{}:Sim.researchMaterials(chosen);
+  if(paid) for(const id of Object.keys(coin)) if(id!=="coin") delete coin[id];
+  const branchNames=[...new Set(epochProjects.map(tech=>tech.branch))];
   return `<div class="pane directorate" data-research-era="${age}" style="--era-color:${era.color}">
     <header class="directorate-heading">
       <div><p class="eyebrow">VESPER COLONY</p><h2>Research Directorate</h2></div>
@@ -32,7 +39,7 @@ export function directorate(state,age,chosen,action,cost) {
     </header>
     <div class="epoch-tabs" role="group" aria-label="Research epochs">${Sim.eras.map((item,id)=>
       `<button data-era="${id}" aria-pressed="${age===id}">${item.name}${state.epoch===id?" · Current":""}</button>`).join("")}</div>
-    <div class="directorate-context"><b>${era.subtitle}</b><p>${era.story}</p></div>
+    <div class="directorate-context"><p>${projects.research?"Active research · "+Sim.techName(projects.research):"Select a goal to direct newly generated research points."}</p><b>${era.subtitle}</b><p>${era.story}</p></div>
     <div class="directorate-workspace">
       <div class="directorate-chart">
         <h3>Dependency chart</h3>
@@ -44,7 +51,7 @@ export function directorate(state,age,chosen,action,cost) {
           <section><h4>Unlocks</h4>${proceeds.length?proceeds.map(tech=>node(state,tech)).join(""):"<p>No dependent projects.</p>"}</section>
         </div>
         <div class="directorate-projects">${branchNames.map(branch=>`<section><h4>${branch}</h4>
-          ${projects.filter(tech=>tech.branch===branch).map(tech=>node(state,tech,chosen===tech)).join("")}</section>`).join("")}</div>
+          ${epochProjects.filter(tech=>tech.branch===branch).map(tech=>node(state,tech,chosen===tech)).join("")}</section>`).join("")}</div>
       </div>
       <section class="research-dossier" aria-labelledby="dossier-title">
         <p class="eyebrow">${chosen.branch.toUpperCase()} / ${phase.toUpperCase()}</p>
@@ -53,8 +60,11 @@ export function directorate(state,age,chosen,action,cost) {
           ${req.ok?"":`<button data-view="${chosen.milestone==="ruins"?"map":"stars"}">${chosen.milestone==="ruins"?"Open Planetary map":"Open Star chart"}</button>`}</p>`).join("")}
         ${phase==="Complete"?"":`<div class="research-funding">
           ${age>state.epoch?`<p>Opens in ${era.name}.</p>`:""}
-          <div><p>${cost(chosen.cost)}</p>${action("research",index,"Fund with Science",phase==="Ready"&&Sim.canPay(state,chosen.cost))}</div>
-          ${state.tech.includes("tradeRoutes")?`<div><p>${cost(coin)}</p>${action("research-coin",index,"Commission with Coin",phase==="Ready"&&Sim.canPay(state,coin))}</div>`:""}
+          <div><p>${progress} / ${points} research points</p>
+            <progress value="${progress}" max="${points}" aria-label="Research progress"></progress>
+            ${Object.keys(materials).length?`<p>Project materials ${cost(materials)}</p>`:""}
+            ${action("research",index,active?"Research in progress":"Set research goal",!active&&phase==="Ready"&&Sim.canPay(state,materials))}</div>
+          ${state.tech.includes("tradeRoutes")?`<div><p>${cost(coin)}</p>${action("research-coin",index,"Commission with Coin",phase==="Ready"&&!projects.contracts?.includes(chosen.id)&&Sim.canPay(state,coin))}</div>`:""}
         </div>`}
       </section>
     </div>

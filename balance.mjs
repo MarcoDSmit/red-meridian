@@ -58,7 +58,7 @@ function run(name,duplicateRate,haulRate) {
           .filter(id=>sectors[id]&&id!==job.site&&state.sites[id].some(room=>room?.type==="hab"))];
         const legs=job.site===homeSector?0:Math.min(...surfaceDepots.map(id=>distanceTo(job.site,id)));
         const multiplier=1+(repeats*duplicateRate+legs*haulRate)/100;
-        const base=Sim.rooms[job.type].cost;
+        const base=Sim.constructionCost(state,job.type,job.site);
         const cost=Object.fromEntries(Object.entries(base).map(([id,n])=>[id,Math.ceil(n*multiplier)]));
         if(Sim.canPay(state,cost)&&Sim.act(state,"build",bay,job.type,job.site)) {
           for(const [id,n] of Object.entries(cost)) {

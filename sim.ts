@@ -1,3 +1,5 @@
+import {governments, policies, convictionKeys, type Convictions, type GovernmentForm, type Policy} from "./civil.ts";
+import {freightTerms,spurCost,worldview,railPath,type Freight} from "./freight.ts";
 import {electionInterval, reliefCost, foundingGovernment, marketWindow, marketPeriod, marketLot, marketLimit, traders, visitors, quote, type Government, type Market} from "./civil.ts";
 import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks, seededRandom} from "./world.ts";
 
@@ -27,15 +29,23 @@ type Assignment = {slot:number; id:number|null};
 type RecruitmentRequest={job:string; kind:string; due:number};
 const districts={
   industrial:{name:"Industrial district",epoch:1,tiles:12,terrain:"ridge",count:3,cost:{ore:80,alloy:45,power:25},
-    buildings:["mine","forge","refinery","roverWorks","synthforge","shipWorks","solar"]},
+    buildings:["mine","forge","refinery","roverWorks","synthforge","shipWorks","solar","inductionForge","fluxArray","recoveryForge"]},
   civic:{name:"Civic district",epoch:1,tiles:10,terrain:"ice",count:2,cost:{food:55,alloy:35,coin:60},
     buildings:["hab","farm","dome","tavern","tradepost","embassy"]},
   research:{name:"Research district",epoch:2,tiles:18,terrain:"ruin",count:2,cost:{alloy:60,power:45,coin:120},
-    buildings:["lab","relay","fluxLab","archive"]}
+    buildings:["lab","relay","fluxLab","archive","academy","archiveGrid"]}
 };
 type District=keyof typeof districts;
 const districtSize=4;
-export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
+type Aptitude="Analysis"|"Dexterity"|"Rapport";
+type Projects={
+  research?:string; contracts?:string[]; progress:Record<string,number>; commissioning?:{epoch:number;ready:number};
+  training?:{id:number;skill:Aptitude;site:number;bay:number;ready:number};
+  trained:Record<number,Partial<Record<Aptitude,number>>>;
+  expedition?:{ready:number;success:boolean}; attempts:number; recovered:boolean; relief?:{running:boolean; streak:number; record:number};
+};
+const blankProjects=():Projects=>({progress:{},trained:{},attempts:0,recovered:false});
+export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; projects?:Projects; freight?:Freight; turnLength?:1|7; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
   seed:string; recruitment:{cycle:number;nextId:number; offers:(Settler & {id:number; priorityUntil?:number})[];request?:RecruitmentRequest}; generated:Record<number,Settler>; missions:Mission[]; loadouts:Loadout; leader:Record<string,number>; firstReturn:boolean; crew:Person[]; sectors:number[]; tech:string[]; complete:boolean; conversations:Record<number,number>; log:{sol:number;text:string}[]};
 "use strict";
 
@@ -60,6 +70,11 @@ export const Sim = (() => {
     forge: {name:"Forge", cost:{ore:12,power:4}, jobs:["Engineer","Miner"], output:"alloy", base:1, input:{ore:3,power:2}, epoch:1},
     hangar: {name:"Transport Hangar", cost:{ore:12,alloy:4}, jobs:[], desc:"Houses one rover per level. Fit modules from the hangar panel."},
     dome: {name:"Garden Dome", cost:{alloy:8,ore:6}, jobs:["Grower","Empath"], output:"food", base:5, input:{ice:1,power:2}, beds:2, epoch:1},
+    academy:{name:"Specialist Academy",cost:{alloy:24,science:20,power:20},jobs:["Analyst"],desc:"Trains one specialist at a time.",epoch:3},
+    inductionForge:{name:"Induction Forge",cost:{alloy:24,ore:28,power:20},jobs:["Engineer","Miner"],output:"alloy",base:9,input:{ore:5,power:4},epoch:3,tech:"fabrication"},
+    fluxArray:{name:"Flux Array",cost:{alloy:32,flux:12},jobs:["Engineer","Analyst"],output:"power",base:15,input:{flux:1},epoch:4,tech:"fluxPhysics"},
+    archiveGrid:{name:"Distributed Archive",cost:{alloy:48,flux:16,coin:180},jobs:["Analyst","Empath"],output:"science",base:29,input:{flux:3,power:6},epoch:5,tech:"archive"},
+    recoveryForge:{name:"Recovered Fabrication Rig",cost:{alloy:20,power:15},jobs:["Engineer","Miner"],output:"alloy",base:12,input:{ore:5,power:5},epoch:3},
     tavern:{name:"Common Room & Tavern",cost:{ore:8,alloy:3},jobs:["Empath","Grower"],desc:"Serves communal drinks and meals. Uses 2 Food and 1 Ice per sol when staffed.",epoch:1,tech:"hospitality"},
     spiceGarden:{name:"Spice Garden",cost:{alloy:5,ore:6},jobs:["Grower","Analyst"],output:"spice",base:2,input:{ice:2,power:1},epoch:1,tech:"craftGoods"},
     roverWorks:{name:"Rover Workshop",cost:{ore:10,alloy:6},jobs:["Engineer","Miner"],output:"roverKit",base:1,input:{ore:4,alloy:2,power:2},epoch:1,tech:"craftGoods"},
@@ -91,17 +106,18 @@ export const Sim = (() => {
 
   const ascensionCost = {science:18,relic:1};
   const goal = {science:30,relic:1};
-  const roomOrder = ["solar","mine","forge","farm","dome","refinery","synthforge","lab","relay","fluxLab","archive","spiceGarden","roverWorks","shipWorks"];
+  const roomOrder = ["solar","fluxArray","mine","inductionForge","recoveryForge","forge","farm","dome","refinery","synthforge","lab","relay","fluxLab","archive","archiveGrid","spiceGarden","roverWorks","shipWorks"];
   const newRoom = (type: string, ...slots: number[]): Room => ({type, level:1, slots:rooms[type].jobs.map((_, slot) => slots[slot] ?? null)});
   function fresh(seed=crypto.randomUUID().slice(0,8).toUpperCase(), difficulty:Difficulty="standard"): Colony {
     const state: Colony = {
-      version:1, seed, government:foundingGovernment(1), market:{period:0,used:{}}, difficulty:"standard", aidReceived:false, campaign:newCampaign(), recruitment:{cycle:-1,nextId:9,offers:[]}, generated:{}, missions:[], loadouts:{}, leader:{}, firstReturn:false, sol:1, epoch:0, resources:{ore:8,ice:14,food:12,power:12,science:0,alloy:14,relic:0,fuel:0,flux:0,coin:0},
+      version:1, seed, turnLength:1, projects:blankProjects(), government:foundingGovernment(1), market:{period:0,used:{}}, difficulty:"standard", aidReceived:false, campaign:newCampaign(), recruitment:{cycle:-1,nextId:9,offers:[]}, generated:{}, missions:[], loadouts:{}, leader:{}, firstReturn:false, sol:1, epoch:0, resources:{ore:8,ice:14,food:12,power:12,science:0,alloy:14,relic:0,fuel:0,flux:0,coin:0,spice:0,roverKit:0,shipKit:0},
       sites:{}, rooms:[newRoom("hab"),newRoom("solar",1),newRoom("farm",2),null,newRoom("mine",0),newRoom("lab",3),...Array(6).fill(null)],
       crew:settlers.slice(0,4).map((_,id)=>({id,xp:0,ascended:false})),
       sectors:surface(seed).map((_,id)=>id===12 ? 2 : 0), tech:[], complete:false, conversations:{},
       log:[{sol:1,text:"Vesper Colony has landed. Explore the sector east of Vesper, then survey its ice reserves and send a development team."}]
     };
     refreshOffers(state);
+    state.government.founding=true;
     setDifficulty(state,difficulty);
     return state;
   }
@@ -142,11 +158,12 @@ export const Sim = (() => {
   }
   function aptitudes(state:Colony,id:number) {
     const {name,job,kind}=member(state,id);
+    const trained=state.projects?.trained[id];
     const rand=seededRandom(state.seed+"/aptitude/"+id+"/"+name);
     return {
-      Analysis: 8+Math.floor(rand()*5)+Number(["Analyst","Engineer"].includes(job))*3+Number(kind==="Synth")*2,
-      Dexterity: 8+Math.floor(rand()*5)+Number(["Scout","Miner","Grower"].includes(job))*3+Number(kind==="Cyborg")*2,
-      Rapport: 8+Math.floor(rand()*5)+Number(job==="Empath")*3+Number(kind==="Vesperan")*2
+      Analysis: 8+Math.floor(rand()*5)+Number(["Analyst","Engineer"].includes(job))*3+Number(kind==="Synth")*2+(trained?.Analysis??0),
+      Dexterity: 8+Math.floor(rand()*5)+Number(["Scout","Miner","Grower"].includes(job))*3+Number(kind==="Cyborg")*2+(trained?.Dexterity??0),
+      Rapport: 8+Math.floor(rand()*5)+Number(job==="Empath")*3+Number(kind==="Vesperan")*2+(trained?.Rapport??0)
     };
   }
   function aptitudeBonus(state:Colony,id:number,job:string) {
@@ -207,6 +224,12 @@ export const Sim = (() => {
     ] as const) {
       if(room.type===type && state.tech.includes(technology)) {total+=amount;bonuses.push(label+" +"+amount);}
     }
+    if(governmentForm(state)==="kaiser"&&staffed.length&&["ore","alloy"].includes(spec.output)) {
+      total++;bonuses.push("Kaiser industrial directive +1");
+    }
+    if(state.government.policy==="science"&&spec.output==="science"&&staffed.length) {
+      total++;bonuses.push("Open research +1");
+    }
     return {total,bonuses};
   }
   const upkeep = (state: Colony) => ({food:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)!=="Synth").length, power:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)==="Synth").length, ice:1});
@@ -217,6 +240,7 @@ export const Sim = (() => {
       transfer(state,inputs,-1);
       if(usage) for(const [id,n] of Object.entries(inputs)) usage[id]=(usage[id]??0)+n;
     }
+    const scienceBefore=state.resources.science;
     const map=surface(state.seed);
     for(const [i,status] of state.sectors.entries()) {
       if(status!==2 || i===homeSector) continue;
@@ -241,11 +265,26 @@ export const Sim = (() => {
         }
       }
     }
+    progressProjects(state,state.resources.science-scienceBefore);
     const needs: Stocks=upkeep(state);
     const tavern=staffedType(state,"tavern")&&canPay(state,{food:needs.food+2,ice:needs.ice+1});
     if(tavern) consume({food:2,ice:1});
     const shortage=Object.keys(needs).filter(key=>state.resources[key]<needs[key]);
     consume(Object.fromEntries(Object.entries(needs).map(([id,n])=>[id,Math.min(n,state.resources[id])])));
+    const relief=state.projects?.relief;
+    if(relief?.running) {
+      if(!shortage.length&&canPay(state,reliefShipment)) {
+        consume(reliefShipment);
+        relief.streak++;
+        relief.record=Math.max(relief.record,relief.streak);
+        if(relief.streak===30) note(state,"The relief network delivered thirty consecutive shipments.");
+      } else {
+        relief.streak=0;
+        relief.running=false;
+        note(state,"Relief shipments paused after a supply shortfall.");
+      }
+    }
+    processFreight(state,usage);
     resolveMissions(state);
     resolveFlights(state);
     if(forecast) return shortage;
@@ -290,7 +329,7 @@ export const Sim = (() => {
       }
     }
   }
-  const away = (state:Colony,id:number) => state.missions.some(mission=>mission.crew.includes(id)) ||
+  const away = (state:Colony,id:number) => state.projects?.training?.id===id || state.missions.some(mission=>mission.crew.includes(id)) ||
     state.campaign.flights.some(flight=>flight.crew.includes(id));
   const recruitmentPower = (state:Colony) => Math.max(1,capacity(state)-1);
   const recruitmentInterval=(state:Colony)=>Math.max(3,8-Math.floor(recruitmentPower(state)/2));
@@ -411,15 +450,86 @@ export const Sim = (() => {
       {label:"Garden Dome in operation",delta:staffedType(state,"dome")?1:0}
     ];
   }
+  const crewWorldview=(state:Colony,id:number)=>worldview(state.seed,id,member(state,id).job);
+  const freightOpen=(state:Colony)=>state.epoch>=1&&state.tech.includes("tradeRoutes")&&state.tech.includes("craftGoods");
+  const governmentForm=(state:Colony)=>state.government.form??"council";
+  function convictions(state:Colony,id:number):Convictions {
+    const job=member(state,id).job;
+    const random=seededRandom(state.seed+"/convictions/"+id);
+    const values=convictionKeys.map(key=>Math.min(4,Math.floor(random()*4)+Number(
+      key==="Representation"?job==="Empath":key==="Security"?["Miner","Grower"].includes(job):
+      key==="Discovery"?["Analyst","Engineer","Scout"].includes(job):job==="Grower")));
+    return Object.fromEntries(convictionKeys.map((key,i)=>[key,values[i]])) as Convictions;
+  }
+  function convictionSummary(state:Colony):Convictions {
+    return Object.fromEntries(convictionKeys.map(key=>[key,Math.round(state.crew.reduce((sum,person)=>
+      sum+convictions(state,person.id)[key],0)*25/Math.max(1,state.crew.length))])) as Convictions;
+  }
+  function individualApproval(state:Colony,id:number) {
+    const score=convictions(state,id);
+    const form=governments[governmentForm(state)];
+    const policy=state.government.policy;
+    const alignment=16-Math.abs(score.Representation-form.representation)*7+(policy?score[policies[policy].priority]*4:0);
+    return Math.max(0,Math.min(100,Math.round(20+state.government.happiness*.55+alignment+
+      (state.government.trust??0)-(state.freight?.missed??0)*6)));
+  }
+  const approval=(state:Colony)=>Math.round(state.crew.reduce((sum,person)=>sum+individualApproval(state,person.id),0)/Math.max(1,state.crew.length));
+  function authorise(state:Colony,yes:number,total:number) {
+    const form=governmentForm(state);
+    const majority=yes*2>total;
+    const passed=majority||form==="kaiser"||(form==="governor"&&yes*2===total);
+    if(passed&&!majority) state.government.trust=Math.max(-28,(state.government.trust??0)-(form==="kaiser"?9:3));
+    return passed;
+  }
+  const policyAvailable=(state:Colony,id:Policy)=>state.epoch>=policies[id].epoch&&
+    (!policies[id].tech||state.tech.includes(policies[id].tech!));
+  function freightBallots(state:Colony) {
+    const kitsReady=state.resources.roverKit>=freightTerms.kits||staffedType(state,"roverWorks");
+    const secure=state.resources.food>=upkeep(state).food*3&&state.resources.ice>=6;
+    return state.crew.map(person=>{
+      const score=convictions(state,person.id);
+      if(!kitsReady) return {id:person.id,yes:false,reason:"Prove we can make the kits before accepting."};
+      if(!secure&&score.Security>=2) return {id:person.id,yes:false,reason:"Protect our food and water reserves first."};
+      const yes=secure||score.Discovery+score.Security>=score.Stewardship+2;
+      return {id:person.id,yes,reason:yes?"A rail link gives the workshop a reliable buyer.":"Protect supplies for local projects."};
+    });
+  }
+
+  function freightStage(deal:Freight) {
+    if(!deal.yes) return "Rejected";
+    if(!deal.built) return "Approved";
+    if(deal.missed>=2) return "Terminated";
+    if(deal.delivered>=freightTerms.weeks) return "Fulfilled";
+    return "Shipping";
+  }
+  function processFreight(state:Colony,usage?:Stocks) {
+    const deal=state.freight;
+    if(!deal||freightStage(deal)!=="Shipping"||state.sol<deal.due) return;
+    if(state.resources.roverKit>=freightTerms.kits) {
+      state.resources.roverKit-=freightTerms.kits;
+      if(usage) usage.roverKit=(usage.roverKit??0)+freightTerms.kits;
+      state.resources.coin+=freightTerms.payment+(state.government.policy==="exports"?8:0);
+      deal.delivered++;
+      note(state,freightStage(deal)==="Fulfilled"?"Freight Cooperative contract fulfilled. The spur remains in service.":"Weekly rover kit delivery accepted by the Freight Cooperative.");
+    } else {
+      deal.missed++;
+      note(state,freightStage(deal)==="Terminated"?"The Freight Cooperative terminated the contract after two missed deliveries.":"The Freight Cooperative recorded a missed delivery.");
+    }
+    deal.due+=freightTerms.interval;
+  }
   function changeLeader(state:Colony,type:"election"|"recall") {
     const government=state.government;
     const former=government.leader;
     const successor=state.crew.filter(person=>person.id!==former&&!away(state,person.id))
       .sort((a,b)=>(b.xp-a.xp)+3*(Number(member(state,b.id).job==="Empath")-Number(member(state,a.id).job==="Empath"))||a.id-b.id)[0];
-    const replace=government.happiness<(type==="recall"?26:55)&&successor;
+    const misses=state.freight?.missed??0;
+    const support=approval(state);
+    const supporters=state.crew.filter(person=>individualApproval(state,person.id)>=55).length;
+    if(type==="election"&&misses) note(state,"Challengers cited missed Freight Cooperative deliveries in the election.");
+    const replace=(type==="recall"?support<40:supporters*2<=state.crew.length)&&successor;
     if(type==="recall"&&!replace) return;
     if(replace) government.leader=successor.id;
-    government.events.unshift({sol:state.sol,type,previous:former,leader:government.leader,happiness:government.happiness});
+    government.events.unshift({sol:state.sol,type,previous:former,leader:government.leader,happiness:government.happiness,votes:supporters,voters:state.crew.length,convictions:convictionSummary(state)});
     government.events.length=Math.min(16,government.events.length);
     if(type==="recall") government.lastRecall=state.sol;
     if(replace) {
@@ -429,7 +539,10 @@ export const Sim = (() => {
   }
   function govern(state:Colony,shortage:string[],tavern:boolean) {
     const government=state.government;
-    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,Number(tavern)*2);
+    const policy=government.policy;
+    const reserveBonus=policy==="reserves"&&state.resources.food>=upkeep(state).food*3&&state.resources.ice>=6;
+    const civicBonus=policy==="civic"&&tavern;
+    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,Number(tavern)*2+Number(reserveBonus)+Number(civicBonus)+Number(policy==="compact"));
     government.happiness=Math.max(0,Math.min(100,government.happiness+change));
     government.distressSols=government.happiness<=25?government.distressSols+1:0;
     if(state.sol>=government.nextElection) {
@@ -480,7 +593,7 @@ export const Sim = (() => {
       (brief.id!=="concord"||state.campaign.concord)));
     for(const event of state.government.events.slice().reverse()) {
       const changed=event.previous!==event.leader;
-      available.push({id:"command-"+event.sol,title:(event.type==="recall"?"No-confidence vote":"Annual election")+" · Sol "+event.sol,
+      available.push({id:"command-"+event.sol,title:(event.type==="founding"?"Founding election":event.type==="recall"?"No-confidence vote":"Annual election")+" · Sol "+event.sol,
         line:changed?member(state,event.leader).name+" here. The vote was clear. I’ll ask the crew what they need before the next shift begins.":
           member(state,event.leader).name+" here. I’ve been asked to stay on. I want to hear from the people who voted the other way, too.",
         options:["Meet with the off-shift crew.","Start by checking supply reserves."],
@@ -564,7 +677,7 @@ export const Sim = (() => {
   function canBuild(state:Colony,type:string,site:number,bay?:number) {
     const district=bay===undefined?undefined:districtAt(state,site,bay);
     const room=rooms[type];
-    return !!room && (!district||districts[district].buildings.includes(type)) && (type!=="hangar"||site===homeSector) &&
+    return !!room && (type!=="recoveryForge"||Boolean(state.projects?.recovered)) && (!district||districts[district].buildings.includes(type)) && (type!=="hangar"||site===homeSector) &&
       (room.orbit!=="only"||site>=orbitalSiteBase) && (room.orbit!=="never"||site<orbitalSiteBase) &&
       eligible(state,room) && (!room.tech||state.tech.includes(room.tech));
   }
@@ -616,6 +729,64 @@ export const Sim = (() => {
     }
     state.campaign.flights=state.campaign.flights.filter(item=>item.arrives>state.sol);
   }
+  const projectState=(state:Colony)=>state.projects??blankProjects();
+  function constructionCost(state:Colony,type:string,site=homeSector):Stocks {
+    const room=rooms[type];
+    const generations=Math.max(0,state.epoch-(room.epoch??0));
+    const rail=state.freight?.built&&state.freight.site===site&&freightStage(state.freight)!=="Terminated";
+    const rate=Math.max(.5,1-generations*.12)*(rail ? .85 : 1);
+    return Object.fromEntries(Object.entries(room.cost).map(([id,n])=>[id,Math.ceil(n*rate)]));
+  }
+  function researchMaterials(tech:Technology):Stocks {
+    const {science,...materials}=tech.cost;
+    return materials;
+  }
+  const researchPoints=(tech:Technology)=>Math.max(1,tech.cost.science??1);
+  function commissioningCost(state:Colony):Stocks {
+    const cost=gates[state.epoch]?.cost??{};
+    return Object.fromEntries(Object.entries(cost).map(([id,n])=>[id,state.projects?.commissioning?Math.floor(n/2):Math.ceil(n/2)]));
+  }
+  function trainingCost(state:Colony,id:number,skill:Aptitude):Stocks {
+    const points=state.projects?.trained[id]?.[skill]??0;
+    return skill==="Analysis"?{science:30*(points+1),power:16}:
+      skill==="Dexterity"?{fuel:12*(points+1),alloy:10}:{food:36*(points+1),coin:60};
+  }
+  const reliefShipment:Stocks={food:8,alloy:5,fuel:4,coin:8};
+  const surveyStake:Stocks={alloy:35,fuel:12,coin:75};
+  const skills:Aptitude[]=["Analysis","Dexterity","Rapport"];
+  function progressProjects(state:Colony,science:number) {
+    const projects=state.projects;
+    if(!projects) return;
+    const tech=technologies.find(item=>item.id===projects.research);
+    const contracted=tech&&projects.contracts?.includes(tech.id);
+    if(tech&&!state.tech.includes(tech.id)&&(science>0||contracted)) {
+      const remaining=researchPoints(tech)-(projects.progress[tech.id]??0);
+      const points=contracted?Math.min(remaining,Math.ceil(researchPoints(tech)/3)):
+        Math.min(science,remaining,Math.ceil(researchPoints(tech)/2));
+      if(!contracted) state.resources.science-=points;
+      projects.progress[tech.id]=(projects.progress[tech.id]??0)+points;
+      if(projects.progress[tech.id]>=researchPoints(tech)) {
+        state.tech.push(tech.id);
+        delete projects.research;
+        delete projects.progress[tech.id];
+        if(projects.contracts) projects.contracts=projects.contracts.filter(id=>id!==tech.id);
+        note(state,"Research complete · "+tech.name+".");
+      }
+    }
+    const training=projects.training;
+    if(training&&training.ready<=state.sol) {
+      const scores=projects.trained[training.id]??={};
+      scores[training.skill]=(scores[training.skill]??0)+1;
+      delete projects.training;
+      note(state,member(state,training.id).name+" completed "+training.skill+" training.");
+    }
+    const expedition=projects.expedition;
+    if(expedition&&expedition.ready<=state.sol) {
+      projects.recovered=expedition.success;
+      delete projects.expedition;
+      note(state,expedition.success?"The salvage crew recovered a fabrication rig blueprint.":"The salvage crew returned without a recoverable rig.");
+    }
+  }
   function invested(room:Room):Stocks {
     if(room.invested) return {...room.invested};
     const value={...rooms[room.type].cost};
@@ -627,8 +798,9 @@ export const Sim = (() => {
   }
   const scrapValue=(room:Room):Stocks=>Object.fromEntries(Object.entries(invested(room))
     .filter(([,n])=>n>=2).map(([id,n])=>[id,Math.floor(n/2)]));
-  const canScrap=(state:Colony,room:Room,index:number)=>room.type!=="hangar"||
-    !fleet(state).some(id=>Math.floor(id/3)===index&&inUse(state,id));
+  const canScrap=(state:Colony,room:Room,index:number,site=homeSector)=>
+    !(state.projects?.training?.site===site&&state.projects.training.bay===index)&&(room.type!=="hangar"||
+    !fleet(state).some(id=>Math.floor(id/3)===index&&inUse(state,id)));
   const upgradeCost = (room: Room) => ({alloy:room.level*3,ore:room.level*2});
   const eligible = (state: Colony,item: {epoch?:number}) => state.epoch>=(item.epoch||0);
   function act(state: Colony, action: string, index: number, value?: string | number | Assignment, site=homeSector) {
@@ -642,10 +814,67 @@ export const Sim = (() => {
     };
     switch(action) {
       case "build":
-        if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site,index) || !spend(rooms[value].cost)) return false;
-        siteRooms[index]={...newRoom(value),invested:{...rooms[value].cost}};
+        if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site,index) || !spend(constructionCost(state,value,site))) return false;
+        siteRooms[index]={...newRoom(value),invested:constructionCost(state,value,site)};
         note(state,rooms[value].name+" completed at "+siteName(site,state)+".");
         break;
+      case "found-government": {
+        if(!state.government.founding||typeof value!=="string"||!Object.hasOwn(governments,value)) return false;
+        const government=state.government;
+        government.form=value as GovernmentForm;
+        government.founding=false;
+        const previous=government.leader;
+        const votes=new Map<number,number>();
+        for(const voter of state.crew) {
+          const values=convictions(state,voter.id);
+          const ranked=[...state.crew].sort((a,b)=>{
+            const fit=(id:number)=>convictionKeys.reduce((sum,key)=>sum+
+              Math.abs(values[key]-convictions(state,id)[key]),0)+Math.abs(convictions(state,id).Representation-governments[governmentForm(state)].representation);
+            return fit(a.id)-fit(b.id)||a.id-b.id;
+          });
+          votes.set(ranked[0].id,(votes.get(ranked[0].id)??0)+1);
+        }
+        government.leader=[...votes].sort((a,b)=>b[1]-a[1]||a[0]-b[0])[0][0];
+        government.events.unshift({sol:state.sol,type:"founding",previous,leader:government.leader,happiness:government.happiness,
+          votes:votes.get(government.leader),voters:state.crew.length,convictions:convictionSummary(state)});
+        note(state,member(state,government.leader).name+" won the founding election.");
+        break;
+      }
+      case "enact-policy": {
+        if(state.government.founding||typeof value!=="string"||!Object.hasOwn(policies,value)) return false;
+        const id=value as Policy;
+        const government=state.government;
+        if(!policyAvailable(state,id)||government.policy===id||
+           (government.lastPolicy!==undefined&&state.sol-government.lastPolicy<7)||!canPay(state,policies[id].cost)) return false;
+        const yes=state.crew.filter(person=>convictions(state,person.id)[policies[id].priority]>=2).length;
+        const passed=authorise(state,yes,state.crew.length);
+        government.policyVote={yes,total:state.crew.length,passed};
+        government.lastPolicy=state.sol;
+        if(passed){spend(policies[id].cost);government.policy=id;}
+        note(state,policies[id].name+(passed?" was enacted.":" was rejected."));
+        break;
+      }
+      case "freight-vote": {
+        if(!freightOpen(state)|| (state.freight&&state.freight.yes) ||
+           (state.freight&&state.sol<state.freight.sol+7)) return false;
+        const path=railPath(state.sectors,index);
+        if(!path.length) return false;
+        const votes=freightBallots(state);
+        const supporters=votes.filter(vote=>vote.yes).length;
+        const yes=governmentForm(state)==="council"&&supporters*2===votes.length?
+          votes.some(vote=>vote.id===state.government.leader&&vote.yes):authorise(state,supporters,votes.length);
+        state.freight={site:index,path,votes,yes,built:false,due:0,delivered:0,missed:0,sol:state.sol};
+        note(state,yes?"The council approved the Freight Cooperative contract.":"The council rejected the freight offer.");
+        break;
+      }
+      case "freight-build": {
+        const deal=state.freight;
+        if(!deal||freightStage(deal)!=="Approved"||!spend(spurCost)) return false;
+        deal.built=true;
+        deal.due=state.sol+freightTerms.interval;
+        note(state,"The rail spur opened at "+siteName(deal.site,state)+". Weekly deliveries are now due.");
+        break;
+      }
       case "expand-district": {
         if(typeof value!=="string"||!Object.hasOwn(districts,value)) return false;
         const id=value as District;
@@ -662,7 +891,7 @@ export const Sim = (() => {
         (state.siteNames??={})[site]=value.trim();
         break;
       case "scrap":
-        if(!room||!canScrap(state,room,index)) return false;
+        if(!room||!canScrap(state,room,index,site)) return false;
         transfer(state,scrapValue(room),1);
         if(room.type==="hangar") for(let slot=0;slot<3;slot++) delete state.loadouts[index*3+slot];
         siteRooms[index]=null;
@@ -671,7 +900,7 @@ export const Sim = (() => {
       case "assign": {
         if(!value || typeof value!=="object") return false;
         const {slot,id}=value;
-        if(!room || !Number.isInteger(slot) || slot<0 || slot>=room.slots.length || (id!==null && !state.crew.some(person=>person.id===id))) return false;
+        if(!room || (state.projects?.training?.site===site&&state.projects.training.bay===index) || (id!==null&&state.projects?.training?.id===id) || !Number.isInteger(slot) || slot<0 || slot>=room.slots.length || (id!==null && !state.crew.some(person=>person.id===id))) return false;
         for(const other of allRooms(state)) {
           if(other && id!==null) other.slots=other.slots.map(current=>current===id ? null : current);
         }
@@ -712,17 +941,69 @@ export const Sim = (() => {
       case "research": {
         const tech=technologies[index];
         if(!tech || state.tech.includes(tech.id) || !eligible(state,tech) || techRequirements(state,tech).some(item=>!item.ok)) return false;
-        if(action==="research-coin"&&!state.tech.includes("tradeRoutes")) return false;
-        if(!spend(action==="research-coin"?coinResearchCost(tech):tech.cost)) return false;
-        state.tech.push(tech.id);
-        note(state,"Research complete · "+tech.name+".");
+        const projects=state.projects??=blankProjects();
+        if(action==="research-coin") {
+          if(!state.tech.includes("tradeRoutes")||projects.contracts?.includes(tech.id)) return false;
+          const price=coinResearchCost(tech);
+          if(Object.hasOwn(projects.progress,tech.id)) {
+            for(const id of Object.keys(price)) if(id!=="coin") delete price[id];
+          }
+          if(!spend(price)) return false;
+          (projects.contracts??=[]).push(tech.id);
+          projects.progress[tech.id]??=0;
+          projects.research=tech.id;
+          note(state,"Research commissioned · "+tech.name+".");
+        } else {
+          if(projects.research===tech.id) return false;
+          if(!Object.hasOwn(projects.progress,tech.id)) {
+            if(!spend(researchMaterials(tech))) return false;
+            projects.progress[tech.id]=0;
+          }
+          projects.research=tech.id;
+          note(state,"Research selected · "+tech.name+".");
+        }
         break;
       }
       case "advance": {
         const gate=gates[state.epoch];
-        if(!gate || gateRequirements(state).some(item=>!item.ok) || !spend(gate.cost)) return false;
-        state.epoch++;
-        note(state,"Vesper enters the "+epochs[state.epoch]+" epoch.");
+        if(!gate || gateRequirements(state).some(item=>!item.ok)) return false;
+        const projects=state.projects??=blankProjects();
+        if(projects.commissioning&&projects.commissioning.ready>state.sol) return false;
+        if(!spend(commissioningCost(state))) return false;
+        if(!projects.commissioning) {
+          projects.commissioning={epoch:state.epoch,ready:state.sol+3+state.epoch};
+          note(state,"Commissioning started for "+epochs[state.epoch+1]+".");
+        } else {
+          delete projects.commissioning;
+          state.epoch++;
+          note(state,"Vesper enters the "+epochs[state.epoch]+" epoch.");
+        }
+        break;
+      }
+      case "train": {
+        const projects=state.projects??=blankProjects();
+        const skill=value as Aptitude;
+        const id=room?.slots[0];
+        if(room?.type!=="academy"||id==null||away(state,id)||!skills.includes(skill)||
+           projects.training||(projects.trained[id]?.[skill]??0)>=3||!spend(trainingCost(state,id,skill))) return false;
+        projects.training={id,skill,site,bay:index,ready:state.sol+5+(projects.trained[id]?.[skill]??0)*2};
+        break;
+      }
+      case "relief-network": {
+        if(!state.campaign.concord) return false;
+        const projects=state.projects??=blankProjects();
+        const relief=projects.relief??={running:false,streak:0,record:0};
+        relief.running=!relief.running;
+        if(!relief.running) relief.streak=0;
+        break;
+      }
+      case "prospect": {
+        const projects=state.projects??=blankProjects();
+        if(state.epoch<3||projects.expedition||projects.recovered||!spend(surveyStake)) return false;
+        const success=seededRandom(state.seed+"/salvage/"+projects.attempts)()<.6;
+        projects.attempts++;
+        projects.expedition={ready:state.sol+7,success};
+        note(state,"A contracted salvage crew departed. Return expected in seven sols.");
         break;
       }
       case "ascend": {
@@ -767,13 +1048,45 @@ export const Sim = (() => {
     return true;
   }
   function valid(state: Colony): boolean {
+    if(state?.turnLength!==undefined&&state.turnLength!==1&&state.turnLength!==7) return false;
+    const deal=state?.freight;
+    if(deal!==undefined&&(!deal||!Array.isArray(state.sectors)||!Number.isInteger(deal.site)||
+       !Array.isArray(deal.path)||deal.path.length<2||new Set(deal.path).size!==deal.path.length||
+       deal.path[0]!==homeSector||deal.path.at(-1)!==deal.site||
+       !deal.path.every((id,i)=>i===0||([1,2,3].includes(state.sectors[id])&&adjacent(deal.path[i-1]).includes(id)))||
+       state.sectors[deal.site]!==2||!Array.isArray(deal.votes)||!deal.votes.length||
+       !deal.votes.every(vote=>vote&&Number.isInteger(vote.id)&&typeof vote.yes==="boolean"&&typeof vote.reason==="string")||
+       typeof deal.yes!=="boolean"||typeof deal.built!=="boolean"||deal.built&&!deal.yes||
+       ![deal.due,deal.delivered,deal.missed,deal.sol].every(n=>Number.isSafeInteger(n)&&n>=0)||
+       deal.delivered>freightTerms.weeks||deal.missed>2)) return false;
+    const projects=state?.projects;
+    if(projects!==undefined&&(!projects||!projects.progress||!projects.trained||
+       !Number.isSafeInteger(projects.attempts)||projects.attempts<0||typeof projects.recovered!=="boolean"||
+       !Object.entries(projects.progress).every(([id,n])=>technologies.some(t=>t.id===id&&Number.isInteger(n)&&n>=0&&n<researchPoints(t)))||
+       (projects.research!==undefined&&!Object.hasOwn(projects.progress,projects.research))||
+       (projects.contracts!==undefined&&(!Array.isArray(projects.contracts)||!projects.contracts.every(id=>Object.hasOwn(projects.progress,id))))||
+       !Object.values(projects.trained).every(scores=>scores&&Object.entries(scores).every(([skill,n])=>skills.includes(skill as Aptitude)&&Number.isInteger(n)&&n>=0&&n<=3))||
+       (projects.commissioning&&(!Number.isSafeInteger(projects.commissioning.ready)||projects.commissioning.epoch!==state.epoch))||
+       (projects.training&&(!skills.includes(projects.training.skill)||!Number.isSafeInteger(projects.training.ready)||
+         layout(state,projects.training.site)?.[projects.training.bay]?.type!=="academy"||
+         layout(state,projects.training.site)?.[projects.training.bay]?.slots[0]!==projects.training.id))||
+       (projects.relief&&(!Number.isSafeInteger(projects.relief.streak)||projects.relief.streak<0||
+         !Number.isSafeInteger(projects.relief.record)||projects.relief.record<projects.relief.streak||
+         typeof projects.relief.running!=="boolean"))||
+       (projects.expedition&&(!Number.isSafeInteger(projects.expedition.ready)||typeof projects.expedition.success!=="boolean")))) return false;
     if(!state || typeof state.seed!=="string" || !state.seed.length || state.seed.length>40) return false;
     const map=surface(state.seed);
     if(state.siteNames!==undefined&&(!state.siteNames||!Object.entries(state.siteNames).every(([id,name])=>
       Number.isInteger(Number(id))&&(Number(id)===homeSector||Object.hasOwn(state.sites??{},id))&&typeof name==="string"&&name.trim().length>0&&name.length<=40))) return false;
     const government=state.government;
     const market=state.market;
-    if(!government||!Number.isInteger(government.leader)||!Number.isInteger(government.happiness)||
+    if(!government||(government.form!==undefined&&!Object.hasOwn(governments,government.form))||
+       (government.policy!==undefined&&!Object.hasOwn(policies,government.policy))||
+       (government.founding!==undefined&&typeof government.founding!=="boolean")||
+       (government.policyVote&&(!Number.isSafeInteger(government.policyVote.yes)||!Number.isSafeInteger(government.policyVote.total)||
+        government.policyVote.yes<0||government.policyVote.yes>government.policyVote.total||typeof government.policyVote.passed!=="boolean"))||
+       (government.trust!==undefined&&(!Number.isInteger(government.trust)||government.trust < -28||government.trust>0))||
+       !Number.isInteger(government.leader)||!Number.isInteger(government.happiness)||
        government.happiness<0||government.happiness>100||!Number.isSafeInteger(government.nextElection)||
        government.nextElection<state.sol||
        ![government.distressSols,government.lastRecall,government.lastDeparture,government.lastRelief].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=state.sol)||
@@ -834,9 +1147,13 @@ export const Sim = (() => {
       ids.add(person.id);
     }
     if(![0,1,2,3].every(id=>ids.has(id))||!ids.has(government.leader)||
-      !government.events.every(event=>event&&["election","recall"].includes(event.type)&&
+      !government.events.every(event=>event&&["founding","election","recall"].includes(event.type)&&
         Number.isSafeInteger(event.sol)&&event.sol<=state.sol&&member(state,event.previous)&&member(state,event.leader)&&
-        Number.isInteger(event.happiness)&&event.happiness>=0&&event.happiness<=100)) return false;
+        Number.isInteger(event.happiness)&&event.happiness>=0&&event.happiness<=100&&
+        (event.convictions===undefined||(event.convictions&&convictionKeys.every(key=>
+          Number.isInteger(event.convictions![key])&&event.convictions![key]>=0&&event.convictions![key]<=100)&&
+          Object.keys(event.convictions).length===convictionKeys.length&&Number.isSafeInteger(event.votes)&&
+          Number.isSafeInteger(event.voters)&&event.votes!>=0&&event.votes!<=event.voters!)))) return false;
     const assigned=new Set();
     for(const room of allRooms(state)) {
       if(room===null) continue;
@@ -923,7 +1240,7 @@ export const Sim = (() => {
     return legacy;
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
-    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
+    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
     contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 

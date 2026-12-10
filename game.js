@@ -18,7 +18,7 @@ let deepTask=false, researchEpoch=null, researchFocus="", destinationFocus=0, fl
 const homeCenter=sectors[homeSector].map(value=>value+.5);
 const camera={center:[...homeCenter],size:76};
 let suppressMapClick=false;
-const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>1×</b> advances a sol every 8 seconds, <b>3×</b> runs three times faster, and <b>Pause</b> stops automatic turns. <b>Next sol</b> advances one day immediately, even while paused.";
+const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>1×</b> advances a sol every 8 seconds, <b>3×</b> runs three times faster, and <b>Pause</b> stops automatic turns. <b>End turn</b> advances one sol or one seven-sol week. Weekly turns still process production, rations, research and arrivals each sol.";
 
 function save() {
   const snapshot=JSON.stringify(state);
@@ -37,7 +37,7 @@ const cost = values => `<span class="resource-list">${Object.entries(values).map
   <span>${amount}<span class="sr-only"> ${Sim.resources[id]}</span></span></span>`).join("")}</span>`;
 const roomArt={
   hab:0,farm:1,dome:1,lab:2,fluxLab:2,archive:2,forge:3,synthforge:3,hangar:3,
-  solar:5,refinery:5,mine:6,dock:6,tavern:0,spiceGarden:1,roverWorks:3,shipWorks:3,tradepost:6,relay:7,launch:7,embassy:7,gate:7
+  solar:5,refinery:5,mine:6,dock:6,tavern:0,spiceGarden:1,roverWorks:3,shipWorks:3,academy:2,inductionForge:3,fluxArray:5,archiveGrid:2,recoveryForge:3,tradepost:6,relay:7,launch:7,embassy:7,gate:7
 };
 function cutaway(type,level,className) {
   const cell=roomArt[type]??6;
@@ -152,7 +152,7 @@ function colony() {
   if(!room) {
     $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite,selectedRoom)).map(([type,spec])=>
       `<div class="card"><h3>${spec.name}</h3>${cutaway(type,1,"room-preview")}<small>${spec.desc||"Produces "+Sim.resources[spec.output]+(spec.input?" · Uses "+cost(spec.input):"")}</small><br>
-      ${action("build",selectedRoom,cost(spec.cost),Sim.canPay(state,spec.cost),type)}</div>`).join("")}</div>`;
+      ${action("build",selectedRoom,cost(Sim.constructionCost(state,type,selectedSite)),Sim.canPay(state,Sim.constructionCost(state,type,selectedSite)),type)}</div>`).join("")}</div>`;
     return;
   }
   const spec=Sim.rooms[room.type];
@@ -170,10 +170,24 @@ function colony() {
   }).join("")}</select></label>`).join("")}
   ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
   ${room.type==="hangar"?hangar(selectedRoom):""}
+  ${room.type==="academy"?academyPanel(room):""}
   ${room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}
-  <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom))}</p>`;
+  <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom,selectedSite))}</p>`;
 }
 
+function academyPanel(room) {
+  const projects=Sim.projectState(state);
+  if(projects.training) return `<p>Training ends on sol ${projects.training.ready}.</p>`;
+  const id=room.slots[0];
+  if(id===null) return "<p>Assign a colonist to begin training.</p>";
+  return `<section class="campaign-objective"><h3>Specialist training</h3>
+    <p>Training keeps this colonist off duty. Each course grants one permanent point, with up to three courses per aptitude.</p>
+    ${Sim.skills.map(skill=>{
+      const price=Sim.trainingCost(state,id,skill);
+      const points=projects.trained[id]?.[skill]??0;
+      return `<p>${action("train",selectedRoom,skill+" · "+cost(price),points<3&&!Sim.away(state,id)&&Sim.canPay(state,price),skill)}</p>`;
+    }).join("")}</section>`;
+}
 function hangar(bay) {
   return `<div class="fleet">${Sim.fleet(state).filter(id=>Math.floor(id/3)===bay).map(id=>{
     const installed=state.loadouts[id]??[];
@@ -249,6 +263,7 @@ function planet() {
   }));
   const planned=plan?.route??Sim.routeTo(state,selectedSector,false,goal==="core")?.path;
   if(planned&&!state.missions.some(item=>item.target===selectedSector)) currentRoutes.push({path:planned});
+  if(state.freight?.built) currentRoutes.unshift({path:state.freight.path,rail:true});
   drawRoutes($("#planet-routes"),currentRoutes);
   const status=state.sectors[selectedSector];
   const type=map[selectedSector];
@@ -264,6 +279,7 @@ function planet() {
   <h2>${status?safe(Sim.siteName(selectedSector,state)):"Uncharted terrain"}</h2>
   ${status&&selectedSector!==homeSector?`<p class="muted">${Sim.terrain[type]}</p>`:""}
   <p>${text}</p>
+  ${state.freight?.built&&state.freight.path.includes(selectedSector)?'<p>Freight rail spur crosses this sector.</p>':""}
   ${canCore?`<div class="operation-options">
     <button data-operation="surface" aria-pressed="${!deepTask}">Surface</button>
     <button data-operation="core" aria-pressed="${deepTask}">Recover deep core</button></div>`:""}
@@ -320,7 +336,43 @@ function planner(goal,plan) {
     <p>${action("launch",selectedSector,"Dispatch expedition",plan&&Sim.canPay(state,plan.supplies))}</p></section>`;
 }
 
+function convictionChart(values) {
+  return `<div class="conviction-chart" aria-label="Average colony convictions">
+    ${Object.entries(values).map(([name,value])=>`<label>${name}
+      <meter min="0" max="100" value="${value}" aria-label="${name} conviction"></meter><span>${value}%</span></label>`).join("")}</div>`;
+}
+
+function governancePanel() {
+  const govt=state.government;
+  if(govt.founding) return `<section class="campaign-objective"><h3>Founding election</h3>
+    <p>Choose the charter for Vesper. Then the crew elects its first leader from among the founders.</p>
+    ${convictionChart(Sim.convictionSummary(state))}
+    <div class="cards">${Object.entries(Sim.governments).map(([id,form])=>`<section class="card"><h3>${form.name}</h3>
+      <p>${form.description}</p>${action("found-government",0,"Elect under the "+form.name+" charter",true,id)}</section>`).join("")}</div>
+    </section>`;
+  const event=govt.events.find(item=>item.convictions);
+  const recent=govt.lastPolicy!==undefined&&state.sol-govt.lastPolicy<7;
+  return `<section class="campaign-objective"><h3>${Sim.governments[Sim.governmentForm(state)].name} government</h3>
+    <p>Leader approval <b>${Sim.approval(state)}%</b>${govt.trust?" · "+govt.trust+" trust from overrides":""}</p>
+    <p><small>Approval combines living conditions, political alignment, trust and freight commitments. Each colonist backs the incumbent at 55% individual approval.</small></p>
+    ${event?`<details open><summary>Election snapshot · Sol ${event.sol} · ${event.votes} of ${event.voters} votes</summary>
+      ${convictionChart(event.convictions)}</details>`:convictionChart(Sim.convictionSummary(state))}
+    <h3>Policy agenda</h3><p>Active policy · ${govt.policy?Sim.policies[govt.policy].name:"None"}</p>
+    ${govt.policyVote?`<p>Last vote · ${govt.policyVote.yes} of ${govt.policyVote.total} supported · ${govt.policyVote.passed?"Enacted":"Rejected"}</p>`:""}
+    <div class="cards">${Object.entries(Sim.policies).map(([id,policy])=>{
+      const available=Sim.policyAvailable(state,id);
+      return `<section class="card"><h3>${policy.name}</h3><p>${policy.description}</p>
+        ${available?`<p>${cost(policy.cost)}</p>${action("enact-policy",0,"Put to vote",!recent&&govt.policy!==id&&Sim.canPay(state,policy.cost),id)}`:
+        `<p><small>${Sim.epochs[policy.epoch]}${policy.tech?" · "+Sim.techName(policy.tech):""}</small></p>`}</section>`;
+    }).join("")}</div>${recent?`<p>Next policy vote available on sol ${govt.lastPolicy+7}.</p>`:""}</section>`;
+}
+
 function leaderView() {
+  if(state.government.founding) {
+    $("#view").innerHTML=`<div class="pane">${governancePanel()}</div>`;
+    $("#detail").innerHTML="<p>Elect a leader to begin the first turn.</p>";
+    return;
+  }
   const briefs=Sim.dialogue(state);
   const government=state.government;
   const commander=Sim.member(state,government.leader);
@@ -336,12 +388,14 @@ function leaderView() {
     <div><p class="eyebrow">VESPER COMMAND</p><h2>Commander ${safe(commander.name)}</h2><p class="muted">Month ${Math.floor((state.sol-1)/28)+1} · Sol ${state.sol}</p></div></div>
     <section class="civic-panel"><header><h3>Colony morale</h3><span><b>${government.happiness}% happy</b> · ${distress}% distress</span></header>
       <meter min="0" max="100" low="26" high="55" optimum="100" value="${government.happiness}" aria-label="Colony happiness"></meter>
-      <p>Annual election on sol <b>${government.nextElection}</b>. At 55% happiness or above, the incumbent keeps their mandate.</p>
+      <p>Annual election on sol <b>${government.nextElection}</b>. A majority of colonists must back the incumbent. Missed freight deliveries reduce each colonist’s approval.</p>
       ${government.distressSols?`<p class="bad">Severe distress for ${government.distressSols} consecutive sols.</p>`:""}
       <p class="muted">${Sim.moraleDrivers(state).filter(driver=>driver.delta).map(driver=>driver.label).join(" · ")||"Morale is stable unless the colony has to ration supplies."}</p>
       <p>${action("relief",0,"Communal meal · "+cost(Sim.reliefCost),!cooldown&&government.happiness<100&&Sim.canPay(state,Sim.reliefCost))}
       ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
     </section>
+    ${governancePanel()}
+    ${freightCouncil()}
     <div class="dialogue"><p class="eyebrow">${safe(speaker)}</p><h3>${safe(selected.title)}</h3><blockquote>${safe(selected.line)}</blockquote>
     ${state.leader[selected.id]===undefined?`<div class="dialogue-options">${selected.options.map((option,i)=>
       action("leader",briefs.indexOf(selected),safe(option),true,String(i))).join("")}</div>`:
@@ -349,9 +403,47 @@ function leaderView() {
     </div></div>`;
   $("#detail").innerHTML=`<h2>Command archive</h2><p class="muted">Briefings open at story milestones, after leadership votes, and each 28-sol month.</p>
     ${government.events.length?`<ol class="leadership-history">${government.events.slice(0,4).map(event=>
-      `<li>Sol ${event.sol} · ${event.type==="recall"?"Recall":"Election"}<br><b>${safe(Sim.member(state,event.leader).name)}</b>
+      `<li>Sol ${event.sol} · ${event.type==="founding"?"Founding election":event.type==="recall"?"Recall":"Election"}<br><b>${safe(Sim.member(state,event.leader).name)}</b>
        ${event.leader===event.previous?"retained command":"took command"} · ${event.happiness}% happiness</li>`).join("")}</ol>`:""}
     <div class="briefings">${briefs.map(brief=>`<button data-brief="${brief.id}" aria-pressed="${brief===selected}">${safe(brief.title)}${state.leader[brief.id]===undefined?" · New":""}</button>`).join("")}</div>`;
+}
+
+function freightCouncil() {
+  const deal=state.freight;
+  const terms=Sim.freightTerms;
+  const stage=deal?Sim.freightStage(deal):"Offer available";
+  const canVote=Sim.freightOpen(state)&&(!deal||stage==="Rejected"&&state.sol>=deal.sol+7);
+  const quotes={
+    "Offer available":"Show us a workshop that can keep a weekly schedule, and we’ll bring our rail crews.",
+    Rejected:"We’ll hold the offer for a week. Bring the council a plan it can support.",
+    Approved:"Your vote gives us a mandate. Put up the construction materials and we’ll lay the spur.",
+    Shipping:"A freight schedule is a promise. Our buyer will be here on the due sol.",
+    Fulfilled:"Four deliveries, four payments. The spur has earned its place on the map.",
+    Terminated:"Two missed pickups. Our buyers are cancelling the schedule and withdrawing the freight subsidy."
+  };
+  if(!Sim.freightOpen(state)&&!deal) return `<section class="campaign-objective"><h3>Outer Freight Cooperative</h3>
+    <p>Research Market Logistics and Export Workshops in Industrial to receive the rail offer.</p></section>`;
+  const sites=Object.keys(state.sites).map(Number).filter(site=>Sim.railPath(state.sectors,site).length);
+  return `<section class="campaign-objective freight-council"><h3>Outer Freight Cooperative</h3>
+    <p><strong>${stage}</strong></p><blockquote>${quotes[stage]}</blockquote>
+    <p>Deliver ${cost({roverKit:terms.kits})} every seven sols for ${cost({coin:terms.payment})} per shipment. Four successful deliveries complete the deal. Two misses end it.</p>
+    <p>The spur starts at Vesper and reduces new building costs at the connected settlement by 15% before rounding. The Cooperative withdraws that discount if the contract ends in default.</p>
+    ${canVote?`<p>Put the route to a council vote. Every colonist votes. The charter determines how their votes are applied.</p>
+      ${sites.length?sites.map(site=>`<p>${action("freight-vote",site,"Vote · "+safe(Sim.siteName(site,state)))}</p>`).join(""):
+        "<p>Develop a second surface settlement along a charted route first.</p>"}`:""}
+    ${deal?`<p>Destination · ${safe(Sim.siteName(deal.site,state))}</p>
+      ${stage==="Rejected"?`<p>Next vote available on sol ${deal.sol+7}.</p>`:""}
+      ${stage==="Approved"?`<p>${action("freight-build",0,"Build rail spur · "+cost(Sim.spurCost),Sim.canPay(state,Sim.spurCost))}</p>`:""}
+      ${deal.built?`<p>Delivered ${deal.delivered} / ${terms.weeks} · Missed ${deal.missed}
+        ${stage==="Shipping"?" · Next shipment sol "+deal.due:""}</p><p><button data-signal="${deal.site}">View rail on map</button></p>`:""}
+      <details><summary>Recorded council vote · ${deal.votes.filter(vote=>vote.yes).length} for, ${deal.votes.filter(vote=>!vote.yes).length} against</summary>
+      <ul>${deal.votes.map(vote=>{
+        const person=Sim.member(state,vote.id);
+        const view=person?Sim.convictions(state,vote.id):null;
+        return `<li><strong>${safe(person?.name??"Former colonist")}</strong> · ${vote.yes?"For":"Against"}
+          ${view?`<small> · ${Object.entries(view).map(([key,value])=>key+" "+value+"/4").join(" · ")}</small>`:""}<br>${safe(vote.reason)}</li>`;
+      }).join("")}</ul></details>`:""}
+  </section>`;
 }
 
 function tradeView() {
@@ -415,9 +507,13 @@ function research() {
   $("#view").innerHTML=directorate(state,age,chosen,action,cost);
   const gate=Sim.gates[state.epoch];
   const gateItems=Sim.gateRequirements(state);
+  const commission=Sim.projectState(state).commissioning;
+  const installment=Sim.commissioningCost(state);
+  const eligibleToPay=gateItems.every(req=>req.ok)&&(!commission||state.sol>=commission.ready)&&Sim.canPay(state,installment);
   const gatePanel=gate?`<section class="campaign-objective"><p class="eyebrow">NEXT EPOCH</p><h2>${Sim.epochs[state.epoch+1]}</h2><p>${gate.desc}</p>
     ${state.epoch===1?"<p>Build and staff a Forge to produce Alloy.</p>":""}${checkList(gateItems)}
-    <p>${cost(gate.cost)}</p><p>${action("advance",0,"Advance to "+Sim.epochs[state.epoch+1],gateItems.every(req=>req.ok)&&Sim.canPay(state,gate.cost))}</p></section>`:"";
+    <p>${commission?`Final payment · Earliest completion sol ${commission.ready}`:"First instalment"} ${cost(installment)}</p>
+    <p>${action("advance",0,commission?"Complete commissioning":"Begin commissioning",eligibleToPay)}</p></section>`:"";
   const firstContact=state.epoch===2?`<section class="campaign-objective"><p class="eyebrow">STORY MILESTONE</p><h2>First Contact</h2>
     ${state.complete?"<p>Something beneath the basin answered. You can now turn the signal into an orbital programme.</p>":
     `${checkList([{label:"Recover a core at a surveyed ruin via Deep access",ok:state.campaign.core},
@@ -429,8 +525,15 @@ function research() {
 function concordPanel() {
   const items=Sim.concordRequirements(state);
   return `<section class="campaign-objective"><p class="eyebrow">CAMPAIGN OBJECTIVE</p><h2>The Meridian Concord</h2>
-    ${state.campaign.concord?"<p class='good'>Ratified. Ports in Meridian, Cinder and Lyra share trade and representation. You can keep expanding the network.</p>":
+    ${state.campaign.concord?`<p class="good">Ratified across Meridian, Cinder and Lyra.</p>${reliefNetwork()}`:
     `${checkList(items)}<p>${cost(Sim.concordCost)}</p><p>${action("concord",0,"Ratify Concord",items.every(item=>item.ok)&&Sim.canPay(state,Sim.concordCost))}</p>`}</section>`;
+}
+
+function reliefNetwork() {
+  const relief=Sim.projectState(state).relief;
+  return `<h3>Relief network</h3><p>Supply all three galaxies for 30 consecutive sols. Shipments leave after local rations.</p>
+    <p>Per sol ${cost(Sim.reliefShipment)}</p><p>Current series ${relief?.streak??0} sols · Record ${relief?.record??0}</p>
+    <p>${action("relief-network",0,relief?.running?"Pause shipments":"Begin shipments")}</p>`;
 }
 
 function starView() {
@@ -455,6 +558,14 @@ function starView() {
   ${state.campaign.flights.length?`<section class="mission-list"><h3>Ships underway</h3>${state.campaign.flights.map(flight=>
     `<p>${chart[flight.destination].name} · ${flight.goal==="settle"?"Settlement":"Survey"} · Returns sol ${flight.arrives}
       <br><small>${flight.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}</div>`;
+  if(state.epoch>=3) {
+    const projects=Sim.projectState(state);
+    $("#view .pane").insertAdjacentHTML("beforeend",`<section class="campaign-objective"><h3>Salvage contract</h3>
+      ${projects.recovered?"<p>Blueprint recovered. The fabrication rig is available to build.</p>":projects.expedition?
+        `<p>Results due on sol ${projects.expedition.ready}.</p>`:
+        `<p>Fund a seven-sol expedition. There is a 60% chance of recovering a fabrication rig blueprint. The stake pays for the expedition either way.</p>
+        <p>${action("prospect",0,"Fund salvage · "+cost(Sim.surveyStake),Sim.canPay(state,Sim.surveyStake))}</p>`}</section>`);
+  }
   drawStars();
   const charter=state.campaign.charters[destinationFocus];
   $("#detail").innerHTML=`<p class="eyebrow">${selected.galaxy.toUpperCase()} GALAXY / ${selected.system.toUpperCase()} SYSTEM</p>
@@ -519,6 +630,10 @@ function drawStars() {
 
 function render() {
   const focused=document.activeElement;
+  $("#step").disabled=Boolean(state.government.founding);
+  for(const button of document.querySelectorAll("[data-speed]")) button.disabled=Boolean(state.government.founding);
+  $("#turn-length").value=String(state.turnLength??1);
+  $("#step").textContent=state.turnLength===7?"End week":"End sol";
   const identity=focused?.matches("button")&&Object.entries(focused.dataset);
   setPressed("[data-view]","view",currentView);
   setPressed("[data-speed]","speed",speed);
@@ -550,6 +665,7 @@ document.addEventListener("click",event=>{
   if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
   if(button.id==="enter") {
     if(!started){Sim.setDifficulty(state,startDifficulty);started=true;}
+    if(state.government.founding) setView("leader");
     $("#landing").hidden=true;
     $("#game-shell").hidden=false;
     render();
@@ -592,7 +708,7 @@ document.addEventListener("click",event=>{
     researchEpoch=Sim.technologies.find(item=>item.id===tech).epoch;
   }
   else if(signal!==undefined) {
-    selectedSector=Number(signal);camera.center=sectors[selectedSector].map(n=>n+.5);party=[];transport=[];deepTask=false;
+    setView("map");selectedSector=Number(signal);camera.center=sectors[selectedSector].map(n=>n+.5);party=[];transport=[];deepTask=false;
   }
   else if(deal!==undefined) Sim.trade(state,Number(trader),commodity,deal,Number(quantity));
   else if(destination!==undefined) {destinationFocus=Number(destination);flightCrew=[];}
@@ -617,14 +733,17 @@ document.addEventListener("click",event=>{
     selectedBrief=Sim.dialogue(state)[Number(index)].id;
     Sim.act(state,name,Number(index),Number(value));
   } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
-  else if(button.id==="step") {Sim.tick(state); elapsed=0;}
+  else if(button.id==="step") {
+    speed=0;elapsed=0;
+    for(let i=0;i<(state.turnLength??1);i++) Sim.tick(state);
+  }
   else if(button.id==="restart") {
     if(!confirm("Replace this colony with a new one? Export your current save to keep a copy.")) return;
     const input=prompt("Enter a map seed, or leave blank for a random map.","");
     if(input===null) return;
     state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
     party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];
-    setView("colony"); selectedRoom=2;selectedSector=13;selectedCrew=0;speed=0;elapsed=0;message="";
+    setView("leader"); selectedRoom=2;selectedSector=13;selectedCrew=0;speed=0;elapsed=0;message="";
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
@@ -653,7 +772,10 @@ document.addEventListener("keydown",event=>{
 
 document.addEventListener("change",async event=>{
   const {target}=event;
-  if(target.matches("[data-flight-crew]")) {
+  if(target.id==="turn-length") {
+    state.turnLength=target.value==="7"?7:1;
+    speed=0;elapsed=0;render();
+  } else if(target.matches("[data-flight-crew]")) {
     const id=Number(target.dataset.flightCrew);
     flightCrew=target.checked?[...flightCrew,id]:flightCrew.filter(member=>member!==id);
     render();
@@ -782,7 +904,7 @@ function init() {
     syncDifficulty();
   });
   setInterval(()=>{
-    if(!speed || document.hidden || !$("#landing").hidden || $("#difficulty-dialog").open || document.activeElement?.matches("[data-slot],[data-team],[data-rover],[data-flight-crew]")) return;
+    if(!speed || document.hidden || !$("#landing").hidden || state.government.founding || $("#difficulty-dialog").open || document.activeElement?.matches("[data-slot],[data-team],[data-rover],[data-flight-crew]")) return;
     elapsed+=speed*250;
     if(elapsed>=8000) {elapsed-=8000;Sim.tick(state);render();}
   },250);

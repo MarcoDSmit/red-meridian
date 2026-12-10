@@ -103,7 +103,7 @@ export function drawAtlas(mount:HTMLElement,types:string[],fog:number[],seed:str
   repaint();
 }
 
-type Route={path:number[]; progress?:number};
+type Route={path:number[]; progress?:number; rail?:boolean};
 
 export function drawRoutes(canvas:HTMLCanvasElement,routes:Route[]){
   canvas.width=width;
@@ -123,7 +123,8 @@ export function drawRoutes(canvas:HTMLCanvasElement,routes:Route[]){
     const planned=route.progress===undefined;
     pen.lineWidth=planned?3:4;
     pen.setLineDash(planned?[6,8]:[]);
-    pen.strokeStyle=planned?"#ffdea4":"#8cddf9";
+    pen.strokeStyle=route.rail?"#e9aa81":planned?"#ffdea4":"#8cddf9";
+    if(route.rail){pen.lineWidth=7;pen.setLineDash([3,5]);}
     pen.stroke();
     if(route.progress!==undefined){
       const travelled=Math.max(0,Math.min(route.path.length-1,route.progress*(route.path.length-1)));
