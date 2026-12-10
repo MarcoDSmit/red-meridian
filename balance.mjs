@@ -35,12 +35,17 @@ function run(name,duplicateRate,haulRate) {
       Sim.act(state,"advance",0);
     }
     const job=plan[attempt];
-    const needsForge=state.epoch>=1&&!Sim.allRooms(state).some(room=>room?.type==="forge");
+    const needsForge=state.epoch>=1&&![state.rooms,...Object.values(state.sites)].flat().some(room=>room?.type==="forge");
+    if(forgeAdded) {
+      const completedForge=state.rooms.findIndex(room=>room?.type==="forge"&&!room.buildDue&&room.slots.every(id=>id===null));
+      if(completedForge!==-1) {
+        const engineer=Sim.candidates(state,state.rooms[completedForge],0).find(person=>!Sim.away(state,person.id));
+        if(engineer) Sim.act(state,"assign",completedForge,{slot:0,id:engineer.id});
+      }
+    }
     if(needsForge&&state.rooms.includes(null)) {
       const bay=state.rooms.indexOf(null);
       if(Sim.act(state,"build",bay,"forge")) {
-        const engineer=Sim.candidates(state,state.rooms[bay],0).find(person=>!Sim.away(state,person.id));
-        if(engineer) Sim.act(state,"assign",bay,{slot:0,id:engineer.id});
         for(const [id,n] of Object.entries(Sim.rooms.forge.cost)) construction[id]=(construction[id]??0)+n;
         completed.push({building:"forge",site:homeSector+1,sol:state.sol,wait:0,cost:Sim.rooms.forge.cost});
         forgeAdded=true;

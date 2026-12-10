@@ -22,7 +22,7 @@ const modules: Record<string,{name:string; desc:string; cost:Stocks; slot:string
 };
 
 type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:string; output?:string; base?:number; input?:Stocks; epoch?:number; tech?:string; orbit?:"only"|"never"};
-type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks};
+type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks; buildDue?:number; upgradeDue?:number};
 type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number};
 type Person = {id:number; xp:number; ascended:boolean};
 type Assignment = {slot:number; id:number|null};
@@ -39,7 +39,7 @@ type District=keyof typeof districts;
 const districtSize=4;
 type Aptitude="Analysis"|"Dexterity"|"Rapport";
 type Projects={
-  research?:string; contracts?:string[]; progress:Record<string,number>; commissioning?:{epoch:number;ready:number};
+  research?:string; contracts?:string[]; progress:Record<string,number>; commissioning?:{epoch:number;ready:number;points?:number};
   training?:{id:number;skill:Aptitude;site:number;bay:number;ready:number};
   trained:Record<number,Partial<Record<Aptitude,number>>>;
   expedition?:{ready:number;success:boolean}; attempts:number; recovered:boolean; relief?:{running:boolean; streak:number; record:number};
@@ -145,7 +145,7 @@ export const Sim = (() => {
   const kind = (state: Colony,person: Person) => person.ascended ? "Resonant" : member(state,person.id).kind;
   const layout = (state:Colony,site:number) => site===homeSector?state.rooms:state.sites[site];
   const layouts = (state:Colony) => [state.rooms,...Object.values(state.sites)];
-  const allRooms = (state:Colony) => layouts(state).flat();
+  const allRooms = (state:Colony) => layouts(state).flat().filter(room=>!room?.buildDue);
   const siteName = (site:number,state?:Colony) => state?.siteNames?.[site]??destinations[site-orbitalSiteBase]?.name??landmarks.get(site)??"Sector "+(site+1);
   const capacity = (state: Colony) => allRooms(state).reduce((sum,room)=>sum+(room ? (rooms[room.type].beds||0)+(rooms[room.type].beds ? room.level-1 : 0) : 0),
     1+Number(state.tech.includes("habSystems"))*2+Number(state.tech.includes("orbHab"))*3+
@@ -182,6 +182,7 @@ export const Sim = (() => {
     });
   }
   function production(state: Colony,room: Room,siteRooms=state.rooms) {
+    if(room.buildDue) return {total:0,bonuses:[]};
     const spec=rooms[room.type];
     const available=room.slots.map(id=>id!==null && !away(state,id) ? id : null);
     const staffed=available.filter(id=>id!==null);
@@ -213,8 +214,8 @@ export const Sim = (() => {
     const position=siteRooms.indexOf(room);
     const left=position % 4>0 ? siteRooms[position-1] : null;
     const right=position % 4<3 ? siteRooms[position+1] : null;
-    if((room.type==="forge" && [left,right].some(other=>other?.type==="mine")) ||
-       (room.type==="dome" && [left,right].some(other=>other?.type==="hab"))) {
+    if((room.type==="forge" && [left,right].some(other=>other?.type==="mine"&&!other.buildDue)) ||
+       (room.type==="dome" && [left,right].some(other=>other?.type==="hab"&&!other.buildDue))) {
       total+=2; bonuses.push("Adjacent infrastructure +2");
     }
     if(spec.output==="food" && state.tech.includes("recycling")) { total+=2; bonuses.push("Closed-loop irrigation +2"); }
@@ -242,7 +243,7 @@ export const Sim = (() => {
       if(usage) for(const [id,n] of Object.entries(inputs)) usage[id]=(usage[id]??0)+n;
     }
     const scienceBefore=state.resources.science;
-    const goalAtStart=state.projects?.research;
+    const goalAtStart=hasResearchGoal(state);
     const labStaff=new Set<number>();
     const map=surface(state.seed);
     for(const [i,status] of state.sectors.entries()) {
@@ -294,6 +295,20 @@ export const Sim = (() => {
     if(!goalAtStart) state.resources.science=scienceBefore;
     const researcher=[...labStaff].find(id=>member(state,id).job==="Analyst")??labStaff.values().next().value;
     const discovery=progressProjects(state);
+    for(const [site,roomsAtSite] of [[homeSector,state.rooms] as const,...Object.entries(state.sites).map(([id,bays])=>[Number(id),bays] as const)]) {
+      for(const room of roomsAtSite) {
+        if(room?.buildDue&&room.buildDue<=state.sol) {
+          delete room.buildDue;
+          note(state,rooms[room.type].name+" completed at "+siteName(site,state)+".");
+        }
+        if(room?.upgradeDue&&room.upgradeDue<=state.sol) {
+          delete room.upgradeDue;
+          room.level++;
+          if(jobsFor(room).length>room.slots.length) room.slots.push(null);
+          note(state,rooms[room.type].name+" upgraded at "+siteName(site,state)+".");
+        }
+      }
+    }
     if(discovery&&!forecast) onBreakthrough?.({...discovery,researcher:discovery.commissioned?undefined:researcher});
     if(forecast) return shortage;
     govern(state,shortage,tavern);
@@ -374,7 +389,7 @@ export const Sim = (() => {
     }
   }
   function fleet(state:Colony) {
-    return state.rooms.flatMap((room,bay)=>room?.type==="hangar"?
+    return state.rooms.flatMap((room,bay)=>room?.type==="hangar"&&!room.buildDue?
       Array.from({length:room.level},(_,slot)=>bay*3+slot):[]);
   }
   const inUse = (state:Colony,id:number) => state.missions.some(mission=>mission.fleet.includes(id));
@@ -750,6 +765,18 @@ export const Sim = (() => {
     return materials;
   }
   const researchPoints=(tech:Technology)=>Math.max(1,tech.cost.science??1);
+  const commissioningPoints=(state:Colony)=>12+state.epoch*8;
+  const commissioningReady=(state:Colony)=>!!state.projects?.commissioning&&
+    state.sol>=state.projects.commissioning.ready&&
+    (state.projects.commissioning.points??0)>=commissioningPoints(state);
+  const hasResearchGoal=(state:Colony)=>Boolean(state.projects?.research)||
+    Boolean(state.projects?.commissioning&&(state.projects.commissioning.points??0)<commissioningPoints(state));
+  function buildDuration(type:string) {
+    const spec=rooms[type];
+    const materials=Object.values(spec.cost).reduce((sum,value)=>sum+value,0);
+    return 1+(spec.epoch??0)+Math.floor(materials/25);
+  }
+  const upgradeDuration=(room:Room)=>room.level+Math.floor(buildDuration(room.type)/2);
   function commissioningCost(state:Colony):Stocks {
     const cost=gates[state.epoch]?.cost??{};
     return Object.fromEntries(Object.entries(cost).map(([id,n])=>[id,state.projects?.commissioning?Math.floor(n/2):Math.ceil(n/2)]));
@@ -782,6 +809,13 @@ export const Sim = (() => {
         note(state,"Research complete · "+tech.name+".");
         discovery={tech,commissioned:Boolean(contracted)};
       }
+    }
+    if(!tech&&projects.commissioning) {
+      const current=projects.commissioning.points??0;
+      const used=Math.min(state.resources.science,Math.max(0,commissioningPoints(state)-current));
+      projects.commissioning.points=current+used;
+      state.resources.science-=used;
+      if(used&&projects.commissioning.points>=commissioningPoints(state)) note(state,"Epoch commissioning research complete.");
     }
     const training=projects.training;
     if(training&&training.ready<=state.sol) {
@@ -826,8 +860,8 @@ export const Sim = (() => {
     switch(action) {
       case "build":
         if(room!==null || typeof value!=="string" || !Object.hasOwn(rooms,value) || !canBuild(state,value,site,index) || !spend(constructionCost(state,value,site))) return false;
-        siteRooms[index]={...newRoom(value),invested:constructionCost(state,value,site)};
-        note(state,rooms[value].name+" completed at "+siteName(site,state)+".");
+        siteRooms[index]={...newRoom(value),invested:constructionCost(state,value,site),buildDue:state.sol+buildDuration(value)};
+        note(state,rooms[value].name+" construction started at "+siteName(site,state)+".");
         break;
       case "found-government": {
         if(!state.government.founding||typeof value!=="string"||!Object.hasOwn(governments,value)) return false;
@@ -911,7 +945,7 @@ export const Sim = (() => {
       case "assign": {
         if(!value || typeof value!=="object") return false;
         const {slot,id}=value;
-        if(!room || (state.projects?.training?.site===site&&state.projects.training.bay===index) || (id!==null&&state.projects?.training?.id===id) || !Number.isInteger(slot) || slot<0 || slot>=room.slots.length || (id!==null && !state.crew.some(person=>person.id===id))) return false;
+        if(!room || room.buildDue || (state.projects?.training?.site===site&&state.projects.training.bay===index) || (id!==null&&state.projects?.training?.id===id) || !Number.isInteger(slot) || slot<0 || slot>=room.slots.length || (id!==null && !state.crew.some(person=>person.id===id))) return false;
         for(const other of allRooms(state)) {
           if(other && id!==null) other.slots=other.slots.map(current=>current===id ? null : current);
         }
@@ -919,11 +953,10 @@ export const Sim = (() => {
         break;
       }
       case "upgrade":
-        if(!room || room.level>=3 || !spend(upgradeCost(room))) return false;
+        if(!room || room.buildDue || room.upgradeDue || room.level>=3 || !spend(upgradeCost(room))) return false;
         room.invested=invested(room);
         for(const [id,n] of Object.entries(upgradeCost(room))) room.invested[id]=(room.invested[id]??0)+n;
-        room.level++;
-        if(jobsFor(room).length>room.slots.length) room.slots.push(null);
+        room.upgradeDue=state.sol+upgradeDuration(room);
         break;
       case "fit": {
         if(typeof value!=="string" || !Object.hasOwn(modules,value) ||
@@ -979,10 +1012,10 @@ export const Sim = (() => {
         const gate=gates[state.epoch];
         if(!gate || gateRequirements(state).some(item=>!item.ok)) return false;
         const projects=state.projects??=blankProjects();
-        if(projects.commissioning&&projects.commissioning.ready>state.sol) return false;
+        if(projects.commissioning&&!commissioningReady(state)) return false;
         if(!spend(commissioningCost(state))) return false;
         if(!projects.commissioning) {
-          projects.commissioning={epoch:state.epoch,ready:state.sol+3+state.epoch};
+          projects.commissioning={epoch:state.epoch,ready:state.sol+3+state.epoch,points:0};
           note(state,"Commissioning started for "+epochs[state.epoch+1]+".");
         } else {
           delete projects.commissioning;
@@ -1077,7 +1110,8 @@ export const Sim = (() => {
        (projects.research!==undefined&&!Object.hasOwn(projects.progress,projects.research))||
        (projects.contracts!==undefined&&(!Array.isArray(projects.contracts)||!projects.contracts.every(id=>Object.hasOwn(projects.progress,id))))||
        !Object.values(projects.trained).every(scores=>scores&&Object.entries(scores).every(([skill,n])=>skills.includes(skill as Aptitude)&&Number.isInteger(n)&&n>=0&&n<=3))||
-       (projects.commissioning&&(!Number.isSafeInteger(projects.commissioning.ready)||projects.commissioning.epoch!==state.epoch))||
+       (projects.commissioning&&(!Number.isSafeInteger(projects.commissioning.ready)||projects.commissioning.epoch!==state.epoch||
+         (projects.commissioning.points!==undefined&&(!Number.isSafeInteger(projects.commissioning.points)||projects.commissioning.points<0||projects.commissioning.points>commissioningPoints(state)))))||
        (projects.training&&(!skills.includes(projects.training.skill)||!Number.isSafeInteger(projects.training.ready)||
          layout(state,projects.training.site)?.[projects.training.bay]?.type!=="academy"||
          layout(state,projects.training.site)?.[projects.training.bay]?.slots[0]!==projects.training.id))||
@@ -1166,9 +1200,11 @@ export const Sim = (() => {
           Object.keys(event.convictions).length===convictionKeys.length&&Number.isSafeInteger(event.votes)&&
           Number.isSafeInteger(event.voters)&&event.votes!>=0&&event.votes!<=event.voters!)))) return false;
     const assigned=new Set();
-    for(const room of allRooms(state)) {
+    for(const room of layouts(state).flat()) {
       if(room===null) continue;
-      if(!room || !Object.hasOwn(rooms,room.type) || !eligible(state,rooms[room.type]) ||
+      if(!room || (room.buildDue!==undefined&&(!Number.isSafeInteger(room.buildDue)||room.buildDue<=state.sol||(!Array.isArray(room.slots)||room.slots.some(id=>id!==null))))||
+         (room.upgradeDue!==undefined&&(!Number.isSafeInteger(room.upgradeDue)||room.upgradeDue<=state.sol||room.level>=3||room.buildDue))||
+         !Object.hasOwn(rooms,room.type) || !eligible(state,rooms[room.type]) ||
          ![1,2,3].includes(room.level) || !Array.isArray(room.slots) || room.slots.length!==jobsFor(room).length || (room.invested!==undefined&&(!room.invested||!Object.entries(room.invested).every(([id,n])=>Object.hasOwn(resources,id)&&Number.isSafeInteger(n)&&n>=0)))) return false;
       for(const id of room.slots) {
         if(id===null) continue;
@@ -1251,7 +1287,7 @@ export const Sim = (() => {
     return legacy;
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
-    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
+    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
     contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 

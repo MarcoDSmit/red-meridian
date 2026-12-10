@@ -121,7 +121,7 @@ function colony() {
     return `<button class="room ${room?"":"empty"}" data-pick-room="${i}" aria-pressed="${selected}" aria-label="Deck ${Math.floor(i/4)+1}, bay ${i%4+1}, ${room?Sim.rooms[room.type].name:"empty"}" data-type="${room?.type||""}">
       ${room?`${cutaway(room.type,room.level,"room-art")}
       <b>${Sim.rooms[room.type].name}</b>
-      <small>Lv ${room.level}${room.slots.length?` · <span class="workers" aria-label="${room.slots.filter(id=>id!==null).length} of ${room.slots.length} staffed">${room.slots.map(id=>id===null?"○":"●").join(" ")}</span>`:""}</small>`:"+ Build"}</button>`;
+      <small>${room.buildDue?"Building · Sol "+room.buildDue:room.upgradeDue?"Upgrading · Sol "+room.upgradeDue:"Lv "+room.level}${!room.buildDue&&room.slots.length?` · <span class="workers" aria-label="${room.slots.filter(id=>id!==null).length} of ${room.slots.length} staffed">${room.slots.map(id=>id===null?"○":"●").join(" ")}</span>`:""}</small>`:"+ Build"}</button>`;
   }).join("");
   $("#view").innerHTML=`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
   ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id,state))}</button>`).join("")}</div>
@@ -153,10 +153,17 @@ function colony() {
   if(!room) {
     $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite,selectedRoom)).map(([type,spec])=>
       `<div class="card"><h3>${spec.name}</h3>${cutaway(type,1,"room-preview")}<small>${spec.desc||"Produces "+Sim.resources[spec.output]+(spec.input?" · Uses "+cost(spec.input):"")}</small><br>
+      <p><small>${Sim.buildDuration(type)} sol(s) to build</small></p>
       ${action("build",selectedRoom,cost(Sim.constructionCost(state,type,selectedSite)),Sim.canPay(state,Sim.constructionCost(state,type,selectedSite)),type)}</div>`).join("")}</div>`;
     return;
   }
   const spec=Sim.rooms[room.type];
+  if(room.buildDue) {
+    $("#detail").innerHTML=location+`<h2>${spec.name}</h2>${cutaway(room.type,room.level,"room-preview")}
+      <p>Under construction. Opens on sol ${room.buildDue}.</p>
+      <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom,selectedSite))}</p>`;
+    return;
+  }
   const production=Sim.production(state,room,local);
   const upgrade=Sim.upgradeCost(room);
   $("#detail").innerHTML=location+`<h2>${spec.name}</h2><p class="muted">Level ${room.level} of 3</p>${cutaway(room.type,room.level,"room-preview")}
@@ -172,7 +179,8 @@ function colony() {
   ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
   ${room.type==="hangar"?hangar(selectedRoom):""}
   ${room.type==="academy"?academyPanel(room):""}
-  ${room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}
+  ${room.upgradeDue?`<p>Upgrade completes on sol ${room.upgradeDue}. The room continues at its current level.</p>`:
+    room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+Sim.upgradeDuration(room)+" sol(s) · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}
   <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom,selectedSite))}</p>`;
 }
 
@@ -510,9 +518,11 @@ function research() {
   const gateItems=Sim.gateRequirements(state);
   const commission=Sim.projectState(state).commissioning;
   const installment=Sim.commissioningCost(state);
-  const eligibleToPay=gateItems.every(req=>req.ok)&&(!commission||state.sol>=commission.ready)&&Sim.canPay(state,installment);
+  const eligibleToPay=gateItems.every(req=>req.ok)&&(!commission||Sim.commissioningReady(state))&&Sim.canPay(state,installment);
   const gatePanel=gate?`<section class="campaign-objective"><p class="eyebrow">NEXT EPOCH</p><h2>${Sim.epochs[state.epoch+1]}</h2><p>${gate.desc}</p>
     ${state.epoch===1?"<p>Build and staff a Forge to produce Alloy.</p>":""}${checkList(gateItems)}
+    <p>Commissioning research · ${commission?.points??0} / ${Sim.commissioningPoints(state)} points.</p>
+    <p><small>The Directorate uses available Science for commissioning when no technology goal is active.</small></p>
     <p>${commission?`Final payment · Earliest completion sol ${commission.ready}`:"First instalment"} ${cost(installment)}</p>
     <p>${action("advance",0,commission?"Complete commissioning":"Begin commissioning",eligibleToPay)}</p></section>`:"";
   const firstContact=state.epoch===2?`<section class="campaign-objective"><p class="eyebrow">STORY MILESTONE</p><h2>First Contact</h2>
@@ -733,7 +743,7 @@ document.addEventListener("click",event=>{
     Sim.act(state,name,Number(index),Number(value));
   } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
   else if(button.id==="step") {
-    if(!Sim.projectState(state).research&&!confirm("No research goal is selected. New research points will be lost on this turn. End the turn anyway? Cancel opens Research.")) {
+    if(!Sim.hasResearchGoal(state)&&!confirm("No research goal is selected. New research points will be lost on this turn. End the turn anyway? Cancel opens Research.")) {
       setView("research");
       render();
       $("[data-view='research']").focus();
