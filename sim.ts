@@ -25,6 +25,7 @@ type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:st
 type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks; buildDue?:number; upgradeDue?:number};
 type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number};
 type Person = {id:number; xp:number; ascended:boolean};
+type CrisisReport = {epoch:number; sol:number; leader:number};
 type Assignment = {slot:number; id:number|null};
 type RecruitmentRequest={job:string; kind:string; due:number};
 const districts={
@@ -45,7 +46,7 @@ type Projects={
   expedition?:{ready:number;success:boolean}; attempts:number; recovered:boolean; relief?:{running:boolean; streak:number; record:number};
 };
 const blankProjects=():Projects=>({progress:{},trained:{},attempts:0,recovered:false});
-export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; projects?:Projects; freight?:Freight; turnLength?:1|7; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>;
+export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; projects?:Projects; freight?:Freight; turnLength?:1|7; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>; crisisReports?:CrisisReport[]; crisisBaseline?:number;
   seed:string; recruitment:{cycle:number;nextId:number; offers:(Settler & {id:number; priorityUntil?:number})[];request?:RecruitmentRequest}; generated:Record<number,Settler>; missions:Mission[]; loadouts:Loadout; leader:Record<string,number>; firstReturn:boolean; crew:Person[]; sectors:number[]; tech:string[]; complete:boolean; conversations:Record<number,number>; log:{sol:number;text:string}[]};
 "use strict";
 
@@ -118,6 +119,7 @@ export const Sim = (() => {
     };
     refreshOffers(state);
     state.government.founding=true;
+    state.crisisBaseline=-1;
     setDifficulty(state,difficulty);
     return state;
   }
@@ -246,9 +248,11 @@ export const Sim = (() => {
     const goalAtStart=hasResearchGoal(state);
     const labStaff=new Set<number>();
     const map=surface(state.seed);
+    let receivedIce=false;
     for(const [i,status] of state.sectors.entries()) {
       if(status!==2 || i===homeSector) continue;
       const key=yields[map[i]];
+      if(key==="ice") receivedIce=true;
       if(key && key!=="relic") state.resources[key]+= key==="ice" ? 4 : 3;
     }
     for(const [id,destination] of destinations.entries()) {
@@ -312,6 +316,7 @@ export const Sim = (() => {
     if(discovery&&!forecast) onBreakthrough?.({...discovery,researcher:discovery.commissioned?undefined:researcher});
     if(forecast) return shortage;
     govern(state,shortage,tavern);
+    recordCrisis(state,receivedIce);
     refreshOffers(state);
     if(shortage.length) note(state,"Rationing "+shortage.map(key=>resources[key]).join(" and ")+". The crew earns no experience this sol.");
     else for(const person of state.crew) {
@@ -665,6 +670,17 @@ export const Sim = (() => {
       {label:"Staff a Transit Gate",ok:staffedType(state,"gate")}
     );
     return requirements;
+  }
+  function crisisResolved(state:Colony,receivedIce:boolean) {
+    if(state.epoch===0) return receivedIce;
+    if(state.epoch===5) return state.campaign.concord;
+    return gateRequirements(state).every(item=>item.ok);
+  }
+  const crisisPending=(state:Colony)=>state.epoch>(state.crisisBaseline??-1)&&
+    !state.crisisReports?.some(report=>report.epoch===state.epoch);
+  function recordCrisis(state:Colony,receivedIce=false) {
+    if(state.government.founding||!crisisPending(state)||!crisisResolved(state,receivedIce)) return;
+    (state.crisisReports??=[]).push({epoch:state.epoch,sol:state.sol,leader:state.government.leader});
   }
   const concordCost:Stocks={alloy:60,fuel:35,flux:18,science:85};
   function concordRequirements(state:Colony) {
@@ -1089,9 +1105,16 @@ export const Sim = (() => {
         break;
       default: return false;
     }
+    if(action!=="advance") recordCrisis(state);
     return true;
   }
   function valid(state: Colony): boolean {
+    if(state?.crisisBaseline!==undefined&&(!Number.isInteger(state.crisisBaseline)||state.crisisBaseline< -1||state.crisisBaseline>state.epoch)) return false;
+    if(state?.crisisReports!==undefined&&(!Array.isArray(state.crisisReports)||
+      !state.crisisReports.every(report=>report&&Number.isInteger(report.epoch)&&report.epoch>=0&&report.epoch<=state.epoch&&
+        Number.isSafeInteger(report.sol)&&report.sol>=1&&report.sol<=state.sol&&Number.isInteger(report.leader)&&
+        (settlers[report.leader]||state.generated?.[report.leader]))||
+      new Set(state.crisisReports.map(report=>report.epoch)).size!==state.crisisReports.length)) return false;
     if(state?.turnLength!==undefined&&state.turnLength!==1&&state.turnLength!==7) return false;
     const deal=state?.freight;
     if(deal!==undefined&&(!deal||!Array.isArray(state.sectors)||!Number.isInteger(deal.site)||
@@ -1269,7 +1292,7 @@ export const Sim = (() => {
     const market=data.market??{period:0,used:{}};
     if(data.seed!==undefined && data.sites!==undefined) {
       const updated={...data,rooms:migratedRooms,sites:Object.fromEntries(Object.entries(data.sites).map(([id,bays])=>[id,upgradeSlots(bays)])),campaign,resources,difficulty,aidReceived,government,market};
-      return valid(updated)?updated:undefined;
+      return valid(updated)?migrateCrises(updated):undefined;
     }
     if(data.sectors.length!==localCount) return;
     const seed=data.seed??"Vesper Original";
@@ -1284,11 +1307,18 @@ export const Sim = (() => {
       conversations:data.conversations??{},recruitment:data.recruitment??{cycle:-1,nextId:9,offers:[]}};
     if(!valid(legacy)) return;
     refreshOffers(legacy);
-    return legacy;
+    return migrateCrises(legacy);
+  }
+  function migrateCrises(state:Colony) {
+    if(state.crisisReports===undefined&&state.crisisBaseline===undefined) {
+      const alreadySupplied=surface(state.seed).some((type,id)=>type==="ice"&&state.sectors[id]===2);
+      state.crisisBaseline=crisisResolved(state,alreadySupplied)?state.epoch:state.epoch-1;
+    }
+    return state;
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
     fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
-    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
+    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 
 

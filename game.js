@@ -1,4 +1,5 @@
 import {breakthroughQuotes} from "./breakthroughs";
+import {crises} from "./crises";
 import {Sim} from "./sim";
 import {drawAtlas, drawRoutes} from "./atlas";
 import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world";
@@ -232,6 +233,7 @@ function planet() {
     <button data-camera="home">Center on Vesper</button>
   </div></header>
   <p class="muted">Drag or scroll to pan. Chart a route to the frontier, survey its deposits, then develop a settlement.</p>
+  ${state.epoch===0?crisisBriefing():""}
   ${target===undefined?"":`<p><button data-signal="${target}">Track nearest relic signal · Sector ${target+1}</button></p>`}
   <div class="planet-viewport" aria-label="Scrollable planetary chart">
     <div class="planet-world" style="--cell:${displaySize}px;width:${planetWidth*displaySize}px;height:${planetHeight*displaySize}px">
@@ -376,6 +378,17 @@ function governancePanel() {
     }).join("")}</div>${recent?`<p>Next policy vote available on sol ${govt.lastPolicy+7}.</p>`:""}</section>`;
 }
 
+function crisisBriefing() {
+  if(!Sim.crisisPending(state)) return "";
+  const crisis=crises[state.epoch];
+  const opening=state.epoch===0;
+  const waterPlan=opening&&state.sectors[13]!==2;
+  return `<section class="campaign-objective"><p class="eyebrow">${Sim.epochs[state.epoch].toUpperCase()} CRISIS</p>
+    <h3>${crisis.name}</h3><p>${opening&&!waterPlan?"The ice outpost is ready. Its first shipment arrives next sol.":crisis.objective}</p>
+    ${waterPlan?`<p>Water reserve <b>${state.resources.ice} Ice</b>. The starting crew and Hydroponics use 2 Ice per sol together. Send the survey with an Analyst and the development team with a Miner to save time. Week turns pause when the ice expedition returns.</p>
+    <p><button data-signal="13">Open Sector 14</button></p>`:""}</section>`;
+}
+
 function leaderView() {
   if(state.government.founding) {
     $("#view").innerHTML=`<div class="pane">${governancePanel()}</div>`;
@@ -404,6 +417,7 @@ function leaderView() {
       ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
     </section>
     ${governancePanel()}
+    ${crisisBriefing()}
     ${freightCouncil()}
     <div class="dialogue"><p class="eyebrow">${safe(speaker)}</p><h3>${safe(selected.title)}</h3><blockquote>${safe(selected.line)}</blockquote>
     ${state.leader[selected.id]===undefined?`<div class="dialogue-options">${selected.options.map((option,i)=>
@@ -411,6 +425,7 @@ function leaderView() {
       `<div class="dialogue-reply"><p class="muted">You · ${safe(selected.options[state.leader[selected.id]])}</p><blockquote>${safe(selected.replies[state.leader[selected.id]])}</blockquote></div>`}
     </div></div>`;
   $("#detail").innerHTML=`<h2>Command archive</h2><p class="muted">Briefings open at story milestones, after leadership votes, and each 28-sol month.</p>
+    ${(state.crisisReports??[]).slice().reverse().map(report=>`<p><button data-crisis-report="${report.epoch}">${crises[report.epoch].name} · Sol ${report.sol}</button></p>`).join("")}
     ${government.events.length?`<ol class="leadership-history">${government.events.slice(0,4).map(event=>
       `<li>Sol ${event.sol} · ${event.type==="founding"?"Founding election":event.type==="recall"?"Recall":"Election"}<br><b>${safe(Sim.member(state,event.leader).name)}</b>
        ${event.leader===event.previous?"retained command":"took command"} · ${event.happiness}% happiness</li>`).join("")}</ol>`:""}
@@ -671,6 +686,11 @@ document.addEventListener("click",event=>{
   const button=event.target.closest("button");
   if(!button || button.disabled) return;
   const {view,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
+  const previousCrisis=state.crisisReports?.at(-1);
+  if(button.dataset.crisisReport!==undefined) {
+    showCrisis(state.crisisReports.find(report=>report.epoch===Number(button.dataset.crisisReport)));
+    return;
+  }
   if(button.hasAttribute("data-difficulty-open")) {openDifficulty();return;}
   if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
   if(button.id==="enter") {
@@ -752,10 +772,19 @@ document.addEventListener("click",event=>{
     let discovery;
     const length=state.turnLength??1;
     let advanced=0;
-    for(;advanced<length&&!discovery;advanced++) Sim.tick(state,false,undefined,result=>{discovery=result;});
-    if(discovery) {
+    while(advanced<length&&!discovery) {
+      const iceExpedition=state.epoch===0&&Sim.crisisPending(state)&&state.missions.find(mission=>mission.target===13);
+      Sim.tick(state,false,undefined,result=>{discovery=result;});
+      advanced++;
+      if(state.crisisReports?.at(-1)!==previousCrisis||iceExpedition?.arrives===state.sol) break;
+    }
+    const report=state.crisisReports?.at(-1);
+    if(discovery||report!==previousCrisis) {
       render();
-      showBreakthrough(discovery,length-advanced);
+      if(discovery) {
+        if(report!==previousCrisis) $("#breakthrough-dialog").addEventListener("close",()=>showCrisis(report),{once:true});
+        showBreakthrough(discovery,length-advanced);
+      } else showCrisis(report,length-advanced);
       return;
     }
   }
@@ -775,6 +804,8 @@ document.addEventListener("click",event=>{
   } else if(button.id==="import") {$("#save-file").click();return;}
   else return;
   render();
+  const report=state.crisisReports?.at(-1);
+  if(button.id!=="restart"&&report!==previousCrisis) showCrisis(report);
 });
 
 document.addEventListener("keydown",event=>{
@@ -834,6 +865,19 @@ document.addEventListener("change",async event=>{
     render();
   }
 });
+
+function showCrisis(report,remaining=0) {
+  const crisis=crises[report.epoch];
+  const leader=Sim.member(state,report.leader);
+  const portrait=portraitStyle(report.leader,state.seed,leader.kind);
+  $("#crisis-title").textContent=crisis.name;
+  $("#crisis-content").innerHTML=`<div class="dossier-head">
+    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+    <div><p class="eyebrow">COMMAND RECORD · SOL ${report.sol}</p><p>${safe(leader.name)}</p></div>
+    </div><blockquote>${safe(crisis.account)}</blockquote>
+    ${remaining?`<p class="muted">The week paused with ${remaining} sols left unplayed.</p>`:""}`;
+  $("#crisis-dialog").showModal();
+}
 
 function showBreakthrough({tech,researcher,commissioned},remaining) {
   const author=researcher===undefined?undefined:Sim.member(state,researcher);
