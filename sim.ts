@@ -233,7 +233,8 @@ export const Sim = (() => {
     return {total,bonuses};
   }
   const upkeep = (state: Colony) => ({food:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)!=="Synth").length, power:state.crew.filter(person=>!away(state,person.id)&&kind(state,person)==="Synth").length, ice:1});
-  function tick(state: Colony, forecast=false, usage?:Stocks) {
+  function tick(state: Colony, forecast=false, usage?:Stocks,
+      onBreakthrough?:(discovery:{tech:Technology; researcher?:number; commissioned:boolean})=>void) {
     state.sol++;
     const active=new Set();
     function consume(inputs:Stocks) {
@@ -241,6 +242,8 @@ export const Sim = (() => {
       if(usage) for(const [id,n] of Object.entries(inputs)) usage[id]=(usage[id]??0)+n;
     }
     const scienceBefore=state.resources.science;
+    const goalAtStart=state.projects?.research;
+    const labStaff=new Set<number>();
     const map=surface(state.seed);
     for(const [i,status] of state.sectors.entries()) {
       if(status!==2 || i===homeSector) continue;
@@ -261,11 +264,12 @@ export const Sim = (() => {
           if(!spec.output || !total || !canPay(state,operatingCost(room))) continue;
           consume(operatingCost(room));
           state.resources[spec.output]+=total;
+          if(spec.output==="science") for(const id of room.slots) if(id!==null&&!away(state,id)) labStaff.add(id);
           room.slots.filter(id=>id!==null&&!away(state,id)).forEach(id=>active.add(id));
         }
       }
     }
-    progressProjects(state,state.resources.science-scienceBefore);
+
     const needs: Stocks=upkeep(state);
     const tavern=staffedType(state,"tavern")&&canPay(state,{food:needs.food+2,ice:needs.ice+1});
     if(tavern) consume({food:2,ice:1});
@@ -287,6 +291,10 @@ export const Sim = (() => {
     processFreight(state,usage);
     resolveMissions(state);
     resolveFlights(state);
+    if(!goalAtStart) state.resources.science=scienceBefore;
+    const researcher=[...labStaff].find(id=>member(state,id).job==="Analyst")??labStaff.values().next().value;
+    const discovery=progressProjects(state);
+    if(discovery&&!forecast) onBreakthrough?.({...discovery,researcher:discovery.commissioned?undefined:researcher});
     if(forecast) return shortage;
     govern(state,shortage,tavern);
     refreshOffers(state);
@@ -754,15 +762,16 @@ export const Sim = (() => {
   const reliefShipment:Stocks={food:8,alloy:5,fuel:4,coin:8};
   const surveyStake:Stocks={alloy:35,fuel:12,coin:75};
   const skills:Aptitude[]=["Analysis","Dexterity","Rapport"];
-  function progressProjects(state:Colony,science:number) {
+  function progressProjects(state:Colony) {
+    let discovery:{tech:Technology;commissioned:boolean}|undefined;
     const projects=state.projects;
     if(!projects) return;
     const tech=technologies.find(item=>item.id===projects.research);
     const contracted=tech&&projects.contracts?.includes(tech.id);
-    if(tech&&!state.tech.includes(tech.id)&&(science>0||contracted)) {
+    if(tech&&!state.tech.includes(tech.id)&&(state.resources.science>0||contracted)) {
       const remaining=researchPoints(tech)-(projects.progress[tech.id]??0);
       const points=contracted?Math.min(remaining,Math.ceil(researchPoints(tech)/3)):
-        Math.min(science,remaining,Math.ceil(researchPoints(tech)/2));
+        Math.min(state.resources.science,remaining,Math.ceil(researchPoints(tech)/2));
       if(!contracted) state.resources.science-=points;
       projects.progress[tech.id]=(projects.progress[tech.id]??0)+points;
       if(projects.progress[tech.id]>=researchPoints(tech)) {
@@ -771,6 +780,7 @@ export const Sim = (() => {
         delete projects.progress[tech.id];
         if(projects.contracts) projects.contracts=projects.contracts.filter(id=>id!==tech.id);
         note(state,"Research complete · "+tech.name+".");
+        discovery={tech,commissioned:Boolean(contracted)};
       }
     }
     const training=projects.training;
@@ -786,6 +796,7 @@ export const Sim = (() => {
       delete projects.expedition;
       note(state,expedition.success?"The salvage crew recovered a fabrication rig blueprint.":"The salvage crew returned without a recoverable rig.");
     }
+    return discovery;
   }
   function invested(room:Room):Stocks {
     if(room.invested) return {...room.invested};

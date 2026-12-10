@@ -220,3 +220,8 @@ footer span{margin-right:auto}
 .conviction-chart label{display:grid;grid-template-columns:8em minmax(0,1fr) 3em;gap:.65em;align-items:center;margin:.45em 0}
 .conviction-chart meter{width:100%;height:.9em}
 .conviction-chart span{text-align:right;font-variant-numeric:tabular-nums}
+
+#breakthrough-dialog{width:min(520px,calc(100% - 24px));background:#182229;color:var(--ink);border:1px solid #9a8066;border-radius:6px;padding:20px;box-shadow:0 12px 28px #000b}
+#breakthrough-dialog::backdrop{background:#10141bcb}
+#breakthrough-content{margin:12px 0}
+#breakthrough-content blockquote{margin:12px 0;padding-left:12px;border-left:2px solid #ffc08e;color:#ffe0c5}

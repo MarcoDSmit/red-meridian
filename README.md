@@ -87,6 +87,6 @@ The experimental policy charges each additional building of the same type within
 
 Choose **One sol** or **One week** beside End Turn. A week runs seven daily updates in sequence. Time advances when you end a turn.
 
-In Research Directorate, choose a research goal to direct newly produced points into it. Unallocated Science stays in the stockpile. Project progress and paid materials are retained when you switch goals. Coin commissions still take time and progress while selected. Epoch commissioning is paid in two instalments with a waiting period before the final payment.
+In Research Directorate, choose a research goal to direct newly produced points into it. New Science without an active goal is lost. Surplus from active research stays in an internal reserve and can contribute to later goals. A weekly turn stops early when a breakthrough is announced. Project progress and paid materials are retained when you switch goals. Coin commissions still take time and progress while selected. Epoch commissioning is paid in two instalments with a waiting period before the final payment.
 
 Orbital unlocks Specialist Academies and seven-sol salvage contracts. Training takes a colonist off duty and grants a permanent aptitude point. Salvage stakes are spent at departure, and the outcome is fixed then. Established building designs become cheaper in later epochs. Advanced alternatives require more materials and operating supplies. After ratifying the Concord, the relief network can consume supplies each sol to build a delivery record across the three galaxies.

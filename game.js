@@ -1,3 +1,4 @@
+import {breakthroughQuotes} from "./breakthroughs";
 import {Sim} from "./sim";
 import {drawAtlas, drawRoutes} from "./atlas";
 import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world";
@@ -639,6 +640,7 @@ function render() {
   const forecast=structuredClone(state);
   const shortages=Sim.tick(forecast,true);
   $("#stocks").innerHTML=Object.entries(Sim.resources)
+    .filter(([id])=>id!=="science")
     .filter(([id])=>id==="fuel"?state.epoch>=2:id==="flux"?state.epoch>=4:id==="coin"?state.tech.includes("tradeRoutes")||state.resources.coin>0:id==="spice"||id==="roverKit"?state.tech.includes("craftGoods"):id==="shipKit"?state.tech.includes("shipGoods"):true)
     .map(([id,label])=>{
     const delta=forecast.resources[id]-state.resources[id];
@@ -731,7 +733,21 @@ document.addEventListener("click",event=>{
     Sim.act(state,name,Number(index),Number(value));
   } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
   else if(button.id==="step") {
-    for(let i=0;i<(state.turnLength??1);i++) Sim.tick(state);
+    if(!Sim.projectState(state).research&&!confirm("No research goal is selected. New research points will be lost on this turn. End the turn anyway? Cancel opens Research.")) {
+      setView("research");
+      render();
+      $("[data-view='research']").focus();
+      return;
+    }
+    let discovery;
+    const length=state.turnLength??1;
+    let advanced=0;
+    for(;advanced<length&&!discovery;advanced++) Sim.tick(state,false,undefined,result=>{discovery=result;});
+    if(discovery) {
+      render();
+      showBreakthrough(discovery,length-advanced);
+      return;
+    }
   }
   else if(button.id==="restart") {
     if(!confirm("Replace this colony with a new one? Export your current save to keep a copy.")) return;
@@ -809,6 +825,18 @@ document.addEventListener("change",async event=>{
   }
 });
 
+function showBreakthrough({tech,researcher,commissioned},remaining) {
+  const author=researcher===undefined?undefined:Sim.member(state,researcher);
+  const portrait=author?portraitStyle(researcher,state.seed,author.kind):null;
+  $("#breakthrough-title").textContent=tech.name;
+  $("#breakthrough-content").innerHTML=`<div class="dossier-head">
+    ${portrait?`<span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>`:""}
+    <div><p class="eyebrow">${commissioned?"COMMISSION DISPATCH":"RESEARCH BREAKTHROUGH"}</p><p>${safe(author?.name??(commissioned?"Contract research team":"Directorate archive"))}</p></div>
+    </div><blockquote>${safe(breakthroughQuotes[tech.id]??tech.desc)}</blockquote>
+    <p>${safe(tech.desc)}</p>${remaining?`<p class="muted">The week stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;
+  $("#breakthrough-dialog").showModal();
+}
+
 function initTitleMusic() {
   const track=$("#title-music");
   const button=$("#title-music-toggle");
@@ -868,6 +896,13 @@ function openDifficulty() {
 
 function init() {
   initTitleMusic();
+  $("#breakthrough-research").addEventListener("click",()=>{
+    $("#breakthrough-dialog").close();
+    setView("research");
+    researchEpoch=null;researchFocus="";
+    render();
+    $("[data-view='research']").focus();
+  });
   const enter=$("#enter");
   $("#difficulty-cancel").addEventListener("click",()=>$("#difficulty-dialog").close());
   $("#difficulty-form").addEventListener("submit",event=>{
