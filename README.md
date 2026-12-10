@@ -13,7 +13,7 @@ The colony cross-section and room previews use the supplied `building-cutaways.p
 ## First landing
 
 1. Open **Planetary map** and pick sector 14, immediately east of Vesper. Send an exploration team, advance until it returns, then send a survey. After the survey returns, dispatch a development expedition to open the Glasswater Ice Field settlement and start ice deliveries.
-2. Select **Next sol** to advance one day. **1×** runs one sol every eight seconds. **3×** runs three times faster. The colony starts paused.
+2. Select **End sol** to advance one day, or choose **One week** to advance seven sols per turn.
 3. Examine a room in **Settlements** to see its staffing, inputs and bonuses. Move workers into the slots that match their classes. An assignment moves a colonist out of their current room.
 4. Open **Crew** for dossiers and recurring arrivals. Build or upgrade Habitats and Garden Domes to increase recruitment power. Visit **Commander** for monthly briefings and story conversations with Mara Vale.
 5. Survey ruins for relics. Complete Field Metallurgy in **Research** and gather the Industrial stockpile. Build a Forge for 12 Ore and 4 Power, then staff it to convert 3 Ore and 2 Power per sol into Alloy. Translate the signal to enter Resonance.
@@ -85,7 +85,7 @@ The experimental policy charges each additional building of the same type within
 
 ## Turns and colony projects
 
-Choose **One sol** or **One week** beside End Turn. A week runs seven daily updates in sequence. Auto speed remains available for single-sol playback.
+Choose **One sol** or **One week** beside End Turn. A week runs seven daily updates in sequence. Time advances when you end a turn.
 
 In Research Directorate, choose a research goal to direct newly produced points into it. Unallocated Science stays in the stockpile. Project progress and paid materials are retained when you switch goals. Coin commissions still take time and progress while selected. Epoch commissioning is paid in two instalments with a waiting period before the final payment.
 

@@ -11,14 +11,14 @@ const $ = selector => document.querySelector(selector);
 const safe = value => String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
 let state=Sim.fresh();
 let started=false, startDifficulty="standard";
-let currentView="colony", selectedRoom=2, selectedSector=13, selectedCrew=0, speed=0, elapsed=0, message="";
+let currentView="colony", selectedRoom=2, selectedSector=13, selectedCrew=0, message="";
 let db, pendingSave="", saveSequence=0;
 let party=[], transport=[], selectedBrief="", selectedSite=homeSector;
 let deepTask=false, researchEpoch=null, researchFocus="", destinationFocus=0, flightCrew=[];
 const homeCenter=sectors[homeSector].map(value=>value+.5);
 const camera={center:[...homeCenter],size:76};
 let suppressMapClick=false;
-const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>1×</b> advances a sol every 8 seconds, <b>3×</b> runs three times faster, and <b>Pause</b> stops automatic turns. <b>End turn</b> advances one sol or one seven-sol week. Weekly turns still process production, rations, research and arrivals each sol.";
+const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>End turn</b> advances one sol or one seven-sol week. Weekly turns still process production, rations, research and arrivals each sol.";
 
 function save() {
   const snapshot=JSON.stringify(state);
@@ -631,13 +631,11 @@ function drawStars() {
 function render() {
   const focused=document.activeElement;
   $("#step").disabled=Boolean(state.government.founding);
-  for(const button of document.querySelectorAll("[data-speed]")) button.disabled=Boolean(state.government.founding);
   $("#turn-length").value=String(state.turnLength??1);
   $("#step").textContent=state.turnLength===7?"End week":"End sol";
   const identity=focused?.matches("button")&&Object.entries(focused.dataset);
   setPressed("[data-view]","view",currentView);
-  setPressed("[data-speed]","speed",speed);
-  $("#clock").textContent=`Sol ${String(state.sol).padStart(2,"0")} · ${Sim.epochs[state.epoch]} · ${state.difficulty==="easy"?"Easy":"Standard"} · ${speed?speed+"×":"Paused"}`;
+  $("#clock").textContent=`Sol ${String(state.sol).padStart(2,"0")} · ${Sim.epochs[state.epoch]} · ${state.difficulty==="easy"?"Easy":"Standard"}`;
   const forecast=structuredClone(state);
   const shortages=Sim.tick(forecast,true);
   $("#stocks").innerHTML=Object.entries(Sim.resources)
@@ -660,7 +658,7 @@ function render() {
 document.addEventListener("click",event=>{
   const button=event.target.closest("button");
   if(!button || button.disabled) return;
-  const {view,speed:newSpeed,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
+  const {view,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
   if(button.hasAttribute("data-difficulty-open")) {openDifficulty();return;}
   if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
   if(button.id==="enter") {
@@ -673,7 +671,7 @@ document.addEventListener("click",event=>{
     return;
   }
   if(button.id==="return-landing") {
-    speed=0;elapsed=0;
+
     $("#landing").hidden=false;
     $("#game-shell").hidden=true;
     $("#enter").textContent="Return to colony";
@@ -681,7 +679,6 @@ document.addEventListener("click",event=>{
     return;
   }
   if(view) {setView(view);if(view==="leader") selectedBrief="";}
-  else if(newSpeed!==undefined) {speed=Number(newSpeed);elapsed=0;}
   else if(pickRoom!==undefined) selectedRoom=Number(pickRoom);
   else if(pickSector!==undefined) {
     if(suppressMapClick && event.detail>0) {suppressMapClick=false;return;}
@@ -734,7 +731,6 @@ document.addEventListener("click",event=>{
     Sim.act(state,name,Number(index),Number(value));
   } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
   else if(button.id==="step") {
-    speed=0;elapsed=0;
     for(let i=0;i<(state.turnLength??1);i++) Sim.tick(state);
   }
   else if(button.id==="restart") {
@@ -743,7 +739,7 @@ document.addEventListener("click",event=>{
     if(input===null) return;
     state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
     party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];
-    setView("leader"); selectedRoom=2;selectedSector=13;selectedCrew=0;speed=0;elapsed=0;message="";
+    setView("leader"); selectedRoom=2;selectedSector=13;selectedCrew=0;message="";
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
@@ -774,7 +770,7 @@ document.addEventListener("change",async event=>{
   const {target}=event;
   if(target.id==="turn-length") {
     state.turnLength=target.value==="7"?7:1;
-    speed=0;elapsed=0;render();
+    render();
   } else if(target.matches("[data-flight-crew]")) {
     const id=Number(target.dataset.flightCrew);
     flightCrew=target.checked?[...flightCrew,id]:flightCrew.filter(member=>member!==id);
@@ -805,7 +801,7 @@ document.addEventListener("change",async event=>{
       const data=decode(JSON.parse(await file.text()));
       if(!data) throw Error();
       if(confirm("Replace the current colony with this save?")) {
-        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];speed=0;elapsed=0;setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
+        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
       }
     } catch {message="Import failed. Choose a valid Red Meridian save.";}
     target.value="";
@@ -903,11 +899,6 @@ function init() {
     difficultyButton.disabled=false;
     syncDifficulty();
   });
-  setInterval(()=>{
-    if(!speed || document.hidden || !$("#landing").hidden || state.government.founding || $("#difficulty-dialog").open || document.activeElement?.matches("[data-slot],[data-team],[data-rover],[data-flight-crew]")) return;
-    elapsed+=speed*250;
-    if(elapsed>=8000) {elapsed-=8000;Sim.tick(state);render();}
-  },250);
 }
 init();
 
