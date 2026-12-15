@@ -6,7 +6,7 @@ import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world"
 import {renderCrew, leaveCrew} from "./crew";
 import {decode, openSave, restore, storeSave} from "./storage";
 import {resourceIcons} from "./resource-icons";
-import {directorate} from "./directorate";
+import {directorate, researchTree} from "./directorate";
 import {portraitStyle} from "./portraits";
 
 const $ = selector => document.querySelector(selector);
@@ -16,7 +16,7 @@ let started=false, startDifficulty="standard";
 let currentView="colony", selectedRoom=2, selectedSector=13, selectedCrew=0, message="";
 let db, pendingSave="", saveSequence=0;
 let party=[], transport=[], selectedBrief="", selectedSite=homeSector;
-let deepTask=false, researchEpoch=null, researchFocus="", destinationFocus=0, flightCrew=[];
+let deepTask=false, researchFocus="", destinationFocus=0, flightCrew=[];
 const homeCenter=sectors[homeSector].map(value=>value+.5);
 const camera={center:[...homeCenter],size:76};
 let suppressMapClick=false;
@@ -525,10 +525,7 @@ const checkList=items=>`<ul class="requirements">${items.map(({label,ok})=>
   `<li class="${ok?"good":"muted"}">${ok?"✓":"○"} ${safe(label)}</li>`).join("")}</ul>`;
 
 function research() {
-  const age=researchEpoch??state.epoch;
-  const byAge=Sim.technologies.filter(tech=>tech.epoch===age);
-  const chosen=byAge.find(tech=>tech.id===researchFocus)??byAge.find(tech=>!state.tech.includes(tech.id)&&Sim.eligible(state,tech)&&Sim.techRequirements(state,tech).every(req=>req.ok)&&Sim.canPay(state,tech.cost))??byAge.find(tech=>!state.tech.includes(tech.id))??byAge[0];
-  $("#view").innerHTML=directorate(state,age,chosen,action,cost);
+  $("#view").innerHTML=directorate(state,researchFocus,action,cost);
   const gate=Sim.gates[state.epoch];
   const gateItems=Sim.gateRequirements(state);
   const commission=Sim.projectState(state).commissioning;
@@ -685,10 +682,15 @@ function render() {
 document.addEventListener("click",event=>{
   const button=event.target.closest("button");
   if(!button || button.disabled) return;
-  const {view,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,era,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
+  const {view,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
   const previousCrisis=state.crisisReports?.at(-1);
   if(button.dataset.crisisReport!==undefined) {
     showCrisis(state.crisisReports.find(report=>report.epoch===Number(button.dataset.crisisReport)));
+    return;
+  }
+  if(button.id==="open-research-tree") {
+    $("#research-tree-scroll").innerHTML=researchTree();
+    $("#research-tree-dialog").showModal();
     return;
   }
   if(button.hasAttribute("data-difficulty-open")) {openDifficulty();return;}
@@ -730,11 +732,12 @@ document.addEventListener("click",event=>{
   }
   else if(pickCrew!==undefined) selectedCrew=Number(pickCrew);
   else if(brief!==undefined) selectedBrief=brief;
-  else if(era!==undefined) {researchEpoch=Number(era);researchFocus="";}
+
   else if(tech!==undefined) {
     setView("research");
     researchFocus=tech;
-    researchEpoch=Sim.technologies.find(item=>item.id===tech).epoch;
+    const tree=$("#research-tree-dialog");
+    if(tree.open) tree.close();
   }
   else if(signal!==undefined) {
     setView("map");selectedSector=Number(signal);camera.center=sectors[selectedSector].map(n=>n+.5);party=[];transport=[];deepTask=false;
@@ -749,7 +752,7 @@ document.addEventListener("click",event=>{
   } else if(name==="request-recruit") {
     Sim.requestRecruit(state,$("#recruit-role").value,$("#recruit-origin").value);
   } else if(name==="advance") {
-    if(Sim.act(state,name,0)) {researchEpoch=null;researchFocus="";}
+    if(Sim.act(state,name,0)) {researchFocus="";}
   } else if(name==="expand-district") {
     const firstBay=Sim.layout(state,selectedSite).length;
     if(Sim.act(state,name,0,value,selectedSite)) selectedRoom=firstBay;
@@ -793,7 +796,7 @@ document.addEventListener("click",event=>{
     const input=prompt("Enter a map seed, or leave blank for a random map.","");
     if(input===null) return;
     state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
-    party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];
+    party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];
     setView("leader"); selectedRoom=2;selectedSector=13;selectedCrew=0;message="";
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
@@ -858,7 +861,7 @@ document.addEventListener("change",async event=>{
       const data=decode(JSON.parse(await file.text()));
       if(!data) throw Error();
       if(confirm("Replace the current colony with this save?")) {
-        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchEpoch=null;researchFocus="";camera.center=[...homeCenter];setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
+        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
       }
     } catch {message="Import failed. Choose a valid Red Meridian save.";}
     target.value="";
@@ -953,7 +956,7 @@ function init() {
   $("#breakthrough-research").addEventListener("click",()=>{
     $("#breakthrough-dialog").close();
     setView("research");
-    researchEpoch=null;researchFocus="";
+    researchFocus="";
     render();
     $("[data-view='research']").focus();
   });

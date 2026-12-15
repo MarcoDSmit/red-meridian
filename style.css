@@ -186,36 +186,28 @@ footer span{margin-right:auto}
 .trade-lots{display:flex;gap:4px;margin-top:4px}
 .trade-lots button{padding:1px 5px}
 
-.directorate{--terminal-border:color-mix(in srgb,var(--era-color) 36%,#2b363d);background:linear-gradient(145deg,#202526,#121a20)}
-.directorate[data-research-era="0"]{background:linear-gradient(145deg,#33271f,#191c1e)}
-.directorate[data-research-era="1"]{background:linear-gradient(145deg,#2c2c20,#162129)}
-.directorate[data-research-era="2"]{background:linear-gradient(145deg,#30263b,#182129)}
-.directorate[data-research-era="3"],.directorate[data-research-era="4"],.directorate[data-research-era="5"]{background:radial-gradient(ellipse at 75% 0%,color-mix(in srgb,var(--era-color) 21%,#151f2c),#141c27 62%)}
-.directorate-heading{display:flex;align-items:end;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.directorate-heading h2{font-size:clamp(23px,3vw,34px)}
-.directorate-heading .eyebrow,.directorate-heading>span,.directorate h4{color:var(--era-color)}
-.directorate-heading>span,.directorate h4,.research-status{font:12px/1.35 ui-monospace,monospace}
-.directorate-context{padding:9px 13px;border-left:2px solid var(--era-color);background:#12192099;font-size:13px}
-.directorate-workspace{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:12px;margin-top:12px}
-.directorate-chart,.research-dossier{min-width:0;padding:12px;border:1px solid var(--terminal-border);border-radius:5px;background:#11171ed9}
-.research-path{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr);gap:5px;align-items:center;margin-top:10px;padding:8px;background:#1a2229;border:1px solid var(--terminal-border)}
-.research-path section,.directorate-projects section{min-width:0}
-.path-arrow{color:var(--era-color)}
-.directorate h4{margin:0 0 6px}
-.research-path p{color:var(--muted);font-size:12px}
-.directorate-projects{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
-.research-node{display:grid;gap:3px;text-align:left;width:100%;margin-bottom:4px;padding:6px;border-color:#51606c;background:#202a33;font-size:12px;overflow-wrap:anywhere}
-.research-node[aria-pressed=true]{border-color:var(--era-color);color:var(--era-color);background:#23313a}
-.research-status{font-size:10px;color:var(--muted)}
-.research-status i{display:inline-block;width:6px;height:6px;margin-right:4px;border-radius:50%;background:#8693a3}
-[data-research-status=Ready] .research-status i{background:#ffcb83}
-[data-research-status=Complete] .research-status i{background:#9cd8b7}
-.research-dossier h3{margin:4px 0;font-size:clamp(18px,2.1vw,25px)}
-.research-dossier p{font-size:13px}
-.research-funding>div,.research-evidence{margin-top:12px;padding-top:8px;border-top:1px solid var(--terminal-border)}
-.research-funding button,.research-evidence button{margin-top:6px}
-@media(max-width:1050px){.directorate-workspace{grid-template-columns:1fr}}
-@media(max-width:440px){.research-path{grid-template-columns:1fr}.path-arrow{transform:rotate(90deg);justify-self:center}}
+.directorate{min-height:570px;display:grid;align-content:start;gap:14px;background:linear-gradient(90deg,#181110c9,#17100e36),url("./research-library.png") center 48% / cover}
+.directorate-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.directorate-heading h2{margin:0;color:#ffe4bd;text-shadow:0 2px 6px #000;font:600 clamp(24px,4vw,36px)/1.2 Georgia,serif}
+.research-panel{width:min(100%,36rem);padding:16px;border:1px solid #977655;border-radius:6px;background:#1e1713ef;color:#f8e9d8;box-shadow:0 5px 16px #100a0866}
+.research-panel h3{margin:0;font:600 1.3rem/1.2 Georgia,serif}
+.research-panel .eyebrow{color:#f3c38c;margin:0 0 8px}
+.research-panel progress{width:min(100%,22rem);accent-color:#e4aa68}
+.research-options{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:12px 0 0}
+.research-selection{margin-top:14px;padding-top:14px;border-top:1px solid #8a6c52}
+.research-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+#research-tree-dialog{width:min(96vw,1280px);max-width:96vw;padding:12px;background:#201915;color:#f7e9d8;border:1px solid #9a8066;border-radius:6px}
+#research-tree-dialog::backdrop{background:#121015d9}
+.research-tree-header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+.research-tree-header h2{margin:0}
+.research-tree-scroll{overflow:auto;max-height:72vh;border:1px solid #675343;background:#191512}
+.research-tree-board{position:relative}
+.research-tree-board svg{position:absolute;inset:0;pointer-events:none}
+.research-tree-board svg>path{fill:none;stroke:#ad896a;stroke-width:1.75}
+.research-tree-board marker path{fill:#dab38d}
+.research-tree-board h3{position:absolute;top:14px;margin:0;color:#edc39a}
+.research-tree-node{position:absolute;display:grid;align-content:center;gap:4px;min-height:90px;padding:8px;text-align:left;background:#2e231c;border-color:#947353}
+.research-tree-node small{color:#e1cbb7;font-size:12px}
 
 .conviction-chart label{display:grid;grid-template-columns:8em minmax(0,1fr) 3em;gap:.65em;align-items:center;margin:.45em 0}
 .conviction-chart meter{width:100%;height:.9em}
