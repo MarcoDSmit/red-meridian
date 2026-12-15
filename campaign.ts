@@ -39,6 +39,7 @@ export const technologies:Technology[]=[
   tech("flightOps","Flight operations",3,"Industry",{science:30,fuel:8},["propellant"],"Shaves one sol off flights."),
   tech("foldDrive","Fold drive",3,"Exploration",{science:55,alloy:16,fuel:10},["orbHab","telemetry","propellant"],"Unlocks the Interstellar epoch and flights to neighbouring systems."),
   tech("compacts","Colonial compacts",4,"Life & society",{science:46,alloy:14},["orbHab"],"Unlocks the Embassy and charters for offworld colonies."),
+  tech("growthTanks","Rapid Growth Tanks",4,"Life & society",{science:54,alloy:18,power:24},["orbHab","biomes"],"Required for future Chapterhouse family formation. Eligible organic lineages can welcome new adult colonists directly from the tanks."),
   tech("synthesis","Matter synthesis",4,"Industry",{science:48,alloy:15},["foldDrive","fabrication"],"Unlocks the Synthesis Foundry, which converts Ore and Fuel into Alloy."),
   tech("fluxPhysics","Flux physics",4,"Signals",{science:50,flux:4},["foldDrive","resonanceStudies"],"Unlocks the Flux Laboratory. Exposed interstellar deposits supply Flux."),
   tech("gateEngineering","Gate engineering",4,"Exploration",{science:62,alloy:24,flux:8},["fluxPhysics","flightOps"],"Unlocks the Transit Gate and the Galactic epoch."),
