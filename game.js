@@ -1,7 +1,7 @@
 import {breakthroughQuotes} from "./breakthroughs";
 import {crises} from "./crises";
 import {Sim} from "./sim";
-import {drawAtlas, drawRoutes} from "./atlas";
+import {drawAtlas, drawRoutes, drawSettlements, rowScale} from "./atlas";
 import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world";
 import {renderCrew, leaveCrew} from "./crew";
 import {decode, openSave, restore, storeSave} from "./storage";
@@ -216,15 +216,20 @@ function hangar(bay) {
 const icons={unknown:"?",ice:"❆",ridge:"▲",ruin:"◈",dust:"≋",home:"◉"};
 const missionNames={explore:"Explore",survey:"Survey",outpost:"Develop",core:"Deep core"};
 const stageNames={0:"Uncharted",3:"Explored",1:"Surveyed",2:"Developed"};
+const mapNavigation=page=>`<div class="map-navigation" role="group" aria-label="Map views">
+  <button data-view="map" aria-pressed="${page==="map"}">Surface</button>
+  <button data-view="stars" aria-pressed="${page==="stars"}">Star chart</button></div>`;
 function planet() {
   const map=Sim.surface(state.seed);
   const displaySize=camera.size;
+  const displayRow=displaySize*rowScale;
   const target=state.tech.includes("echo")?map.map((type,id)=>({type,id})).filter(({type,id})=>
     type==="ruin"&&[0,3].includes(state.sectors[id])).sort((a,b)=>{
       const distance=id=>Math.abs(sectors[id][0]-sectors[homeSector][0])+Math.abs(sectors[id][1]-sectors[homeSector][1]);
       return distance(a.id)-distance(b.id);
     })[0]?.id:undefined;
   $("#view").innerHTML=`<div class="pane planet-pane">
+  ${mapNavigation("map")}
   <header class="map-header"><div><p class="eyebrow">PLANETARY CHART · SEED ${safe(state.seed)}</p><h2>Vesper</h2></div>
   <div class="map-tools" aria-label="Map controls">
     <button data-camera="out" aria-label="Zoom out" ${displaySize<=14?"disabled":""}>−</button>
@@ -236,9 +241,10 @@ function planet() {
   ${state.epoch===0?crisisBriefing():""}
   ${target===undefined?"":`<p><button data-signal="${target}">Track nearest relic signal · Sector ${target+1}</button></p>`}
   <div class="planet-viewport" aria-label="Scrollable planetary chart">
-    <div class="planet-world" style="--cell:${displaySize}px;width:${planetWidth*displaySize}px;height:${planetHeight*displaySize}px">
+    <div class="planet-world" style="--cell:${displaySize}px;--row-size:${displayRow}px;width:${planetWidth*displaySize}px;height:${planetHeight*displayRow}px">
       <div class="planet-art" id="atlas-art" aria-hidden="true"></div>
       <canvas id="planet-routes" aria-hidden="true"></canvas>
+      <canvas id="planet-settlements" aria-hidden="true"></canvas>
       ${map.map((type,i)=>{
         const status=state.sectors[i], known=status>0, frontier=Sim.canExplore(state,i);
         const underway=state.missions.some(item=>item.target===i);
@@ -246,23 +252,25 @@ function planet() {
         const label=underway?"Expedition underway":signal?"Relic signal · sector "+(i+1):known?Sim.siteName(i,state)+" · "+stageNames[status]+" · "+Sim.terrain[type]:
           "Sector "+(i+1)+(frontier?" · Exploration frontier":" · Uncharted");
         const [x,y]=sectors[i];
-        const pin=underway?"↗":signal?"◈":status===2&&i!==homeSector?"⚑":known?icons[type]:frontier?"?":"";
+        const pin=underway?"↗":signal?"◈":status===2?"":known?icons[type]:frontier?"?":"";
         return `<button class="planet-tile" style="--col:${x};--row:${y};--glyph:${Math.max(7,Math.min(16,displaySize*.47))}px" data-pick-sector="${i}" data-state="${status}" aria-pressed="${i===selectedSector}" aria-label="${safe(label)}" title="${safe(label)}" tabindex="${i===selectedSector?0:-1}">
         ${pin?`<span aria-hidden="true">${pin}</span>`:""}</button>`;
       }).join("")}
     </div>
   </div>
-  <div class="map-legend"><span>◉ Main settlement</span><span>? Frontier</span><span>⚑ Developed</span><span>↗ Expedition</span><span>${planetWidth*planetHeight} sectors</span></div>
+  <div class="map-legend"><span>▥ Settlement · one tower per district expansion</span><span>❆ Ice</span><span>▲ Ridges</span><span>≋ Dunes</span><span>◈ Ruins</span><span>? Frontier</span><span>↗ Expedition</span></div>
   ${state.missions.length?`<section class="mission-list"><h3>Expeditions underway</h3>${state.missions.map(mission=>
     `<p>${missionNames[mission.goal]} · ${safe(Sim.siteName(mission.target,state))} · Returns sol ${mission.arrives}<br><small>${mission.crew.map(id=>safe(Sim.member(state,id).name)).join(", ")}</small></p>`).join("")}</section>`:""}
   </div>`;
   drawAtlas($("#atlas-art"),map,state.sectors,state.seed);
+  drawSettlements($("#planet-settlements"),state.sectors.flatMap((status,id)=>status===2?
+    [{id,expansions:Sim.siteDistricts(state,id).length,capital:id===homeSector}]:[]));
   const viewport=$(".planet-viewport");
   viewport.scrollLeft=camera.center[0]*displaySize-viewport.clientWidth/2;
-  viewport.scrollTop=camera.center[1]*displaySize-viewport.clientHeight/2;
+  viewport.scrollTop=camera.center[1]*displayRow-viewport.clientHeight/2;
   viewport.addEventListener("scroll",()=>{
     if(!viewport.isConnected) return;
-    camera.center=[(viewport.scrollLeft+viewport.clientWidth/2)/displaySize,(viewport.scrollTop+viewport.clientHeight/2)/displaySize];
+    camera.center=[(viewport.scrollLeft+viewport.clientWidth/2)/displaySize,(viewport.scrollTop+viewport.clientHeight/2)/displayRow];
   });
   enableMapPan(viewport);
   const canCore=Sim.canCore(state,selectedSector);
@@ -565,7 +573,7 @@ function starView() {
   const status=state.campaign.status[destinationFocus]??0;
   const inFlight=state.campaign.flights.find(flight=>flight.destination===destinationFocus);
   const plan=Sim.flightPlan(state,destinationFocus,flightCrew);
-  $("#view").innerHTML=`<div class="pane"><p class="eyebrow">VESPER NAVIGATION NETWORK</p><h2>Star chart</h2>
+  $("#view").innerHTML=`<div class="pane">${mapNavigation("stars")}<p class="eyebrow">VESPER NAVIGATION NETWORK</p><h2>Star chart</h2>
   <p class="muted">Survey a destination, establish a settlement, and connect it to the network. Space crews are away until their ship returns.</p>
   <div class="star-chart"><canvas id="star-routes" width="1000" height="610" aria-hidden="true"></canvas>
     <span class="star-region" style="--x:32%;--y:6%">MERIDIAN GALAXY</span>
@@ -658,6 +666,7 @@ function render() {
   $("#step").textContent=state.turnLength===7?"End week":"End sol";
   const identity=focused?.matches("button")&&Object.entries(focused.dataset);
   setPressed("[data-view]","view",currentView);
+  if(currentView==="stars") $("nav [data-view='map']").setAttribute("aria-pressed","true");
   $("#clock").textContent=`Sol ${String(state.sol).padStart(2,"0")} · ${Sim.epochs[state.epoch]} · ${state.difficulty==="easy"?"Easy":"Standard"}`;
   const forecast=structuredClone(state);
   const shortages=Sim.tick(forecast,true);
@@ -726,7 +735,7 @@ document.addEventListener("click",event=>{
       camera.size=76;camera.center=[...homeCenter];selectedSector=homeSector;party=[];transport=[];
     } else if(cameraAction==="fit") {
       const viewport=$(".planet-viewport");
-      camera.size=Math.min(viewport.clientWidth/planetWidth,viewport.clientHeight/planetHeight);
+      camera.size=Math.min(viewport.clientWidth/planetWidth,viewport.clientHeight/(planetHeight*rowScale));
       camera.center=[planetWidth/2,planetHeight/2];
     } else camera.size=Math.max(Math.min(14,camera.size),Math.min(120,camera.size*(cameraAction==="in"?1.25:.8)));
   }

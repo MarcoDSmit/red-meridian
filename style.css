@@ -106,9 +106,11 @@ footer span{margin-right:auto}
 .planet-viewport{position:relative;overflow:auto;height:clamp(335px,58vh,680px);margin-top:12px;border:1px solid #625049;border-radius:4px;overscroll-behavior:contain;cursor:grab;background:#231f29}
 .planet-viewport.is-panning,.planet-viewport.is-panning button{cursor:grabbing}
 .planet-world{position:relative;user-select:none;isolation:isolate}
-.planet-art,.planet-art canvas,#planet-routes{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.planet-art,.planet-art canvas,#planet-routes,#planet-settlements{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #planet-routes{z-index:2}
-.planet-tile{position:absolute;z-index:1;display:grid;place-items:center;left:calc(var(--col)*var(--cell));top:calc(var(--row)*var(--cell));width:var(--cell);height:var(--cell);padding:0;border:1px solid transparent;border-radius:0;background:transparent;color:#ffe8ce}
+#planet-settlements{z-index:3}
+.map-navigation{display:flex;gap:8px;margin-bottom:12px}
+.planet-tile{position:absolute;z-index:4;display:grid;place-items:end end;left:calc(var(--col)*var(--cell));top:calc(var(--row)*var(--row-size));width:var(--cell);height:var(--row-size);padding:0;border:1px solid transparent;border-radius:0;background:transparent;color:#ffe8ce}
 .planet-tile:hover:not(:disabled),.planet-tile[aria-pressed=true]{border:2px solid #ffdbab;background:#fbc98b26;color:#fff4db}
 .planet-tile[aria-pressed=true]{box-shadow:inset 0 0 0 1px #232027}
 .planet-tile:focus-visible{outline-offset:-4px}
