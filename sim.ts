@@ -183,6 +183,29 @@ export const Sim = (() => {
       return b.xp-a.xp||a.id-b.id;
     });
   }
+  function idleWorkers(state:Colony) {
+    const assigned=new Set(allRooms(state).flatMap(room=>room?.slots??[]));
+    return state.crew.filter(person=>!assigned.has(person.id)&&!away(state,person.id));
+  }
+  function staffingOpportunity(state:Colony) {
+    const idle=idleWorkers(state);
+    for(const site of [homeSector,...Object.keys(state.sites).map(Number)]) {
+      const bays=layout(state,site);
+      for(const [bay,room] of bays.entries()) {
+        if(!room||room.buildDue) continue;
+        const slot=room.slots.findIndex((id,slot)=>id===null&&idle.some(person=>member(state,person.id).job===jobsFor(room)[slot]));
+        if(slot>=0) return {site,bay,slot,person:idle.find(person=>member(state,person.id).job===jobsFor(room)[slot])!};
+      }
+    }
+  }
+  function assignmentBonus(state:Colony,room:Room,slot:number,id:number,siteRooms:Colony["rooms"]) {
+    if(!rooms[room.type].output||away(state,id)) return 0;
+    const empty={...room,slots:room.slots.map((person,index)=>index===slot||person===id?null:person)};
+    const filled={...empty,slots:[...empty.slots]};
+    filled.slots[slot]=id;
+    const preview=(replacement:Room)=>production(state,replacement,siteRooms.map(item=>item===room?replacement:item)).total;
+    return preview(filled)-preview(empty);
+  }
   function production(state: Colony,room: Room,siteRooms=state.rooms) {
     if(room.buildDue) return {total:0,bonuses:[]};
     const spec=rooms[room.type];
@@ -232,6 +255,9 @@ export const Sim = (() => {
     }
     if(state.government.policy==="science"&&spec.output==="science"&&staffed.length) {
       total++;bonuses.push("Open research +1");
+    }
+    if(spec.output==="science"&&staffed.length&&commandPerks(state).includes("scholar")) {
+      total++;bonuses.push("Research patron +1");
     }
     return {total,bonuses};
   }
@@ -359,10 +385,18 @@ export const Sim = (() => {
   }
   const away = (state:Colony,id:number) => state.projects?.training?.id===id || state.missions.some(mission=>mission.crew.includes(id)) ||
     state.campaign.flights.some(flight=>flight.crew.includes(id));
-  const recruitmentPower = (state:Colony) => Math.max(1,capacity(state)-1);
+  const commandUpgrades={
+    liaison:{name:"Recruitment liaison",desc:"+3 recruitment power while in office.",cost:{ore:12,power:16}},
+    scholar:{name:"Research patron",desc:"+1 Science per staffed research room while in office.",cost:{ore:20,alloy:6}},
+    welfare:{name:"Welfare coordinator",desc:"+10 to the colony's sustainable happiness while in office.",cost:{food:24,ice:8}}
+  };
+  type CommandPerk=keyof typeof commandUpgrades;
+  const commandPerks=(state:Colony)=>state.government.upgrades?.[state.government.leader]??[];
+  const recruitmentPower = (state:Colony) => Math.max(1,capacity(state)-1+Number(state.tech.includes("comms"))*2+Number(commandPerks(state).includes("liaison"))*3);
+  const recruitmentOfferLimit=(state:Colony)=>Math.min(8,1+Math.floor(recruitmentPower(state)/2));
   const recruitmentInterval=(state:Colony)=>Math.max(3,8-Math.floor(recruitmentPower(state)/2));
   const origins=["Human","Cyborg","Synth","Vesperan"];
-  const recruitmentCost:Stocks={power:8,science:6};
+  const recruitmentCost:Stocks={power:8,ore:6};
   function requestRecruit(state:Colony,job:string,kind:string) {
     if(!state.tech.includes("comms")||state.recruitment.request||!classes.includes(job)||
        (kind!==""&&!origins.includes(kind))||!canPay(state,recruitmentCost)) return false;
@@ -372,7 +406,6 @@ export const Sim = (() => {
     return true;
   }
   function refreshOffers(state:Colony) {
-    const power=recruitmentPower(state);
     const interval=recruitmentInterval(state);
     const refresh=state.recruitment;
     const candidate=(preferences?:RecruitmentRequest)=>{
@@ -383,12 +416,12 @@ export const Sim = (() => {
     if(refresh.cycle<0||state.sol>=refresh.cycle+interval) {
       refresh.cycle=state.sol;
       const reserved=refresh.offers.filter(offer=>(offer.priorityUntil??0)>state.sol);
-      const vacancies=Math.max(0,Math.min(5,1+Math.floor(power/2))-reserved.length);
+      const vacancies=Math.max(0,recruitmentOfferLimit(state)-reserved.length);
       refresh.offers=[...reserved,...Array.from({length:vacancies},()=>candidate())];
     }
     if(refresh.request && state.sol>=refresh.request.due) {
       const match={...candidate(refresh.request),priorityUntil:state.sol+2*interval};
-      refresh.offers=[match,...refresh.offers].slice(0,5);
+      refresh.offers=[match,...refresh.offers].slice(0,Math.max(1,recruitmentOfferLimit(state)));
       note(state,match.name+" responded to the recruitment request.");
       delete refresh.request;
     }
@@ -401,6 +434,25 @@ export const Sim = (() => {
   const ruinsSurveyed=(state:Colony)=>surface(state.seed).some((type,id)=>type==="ruin"&&[1,2].includes(state.sectors[id]));
   const canCore=(state:Colony,target:number)=>!state.campaign.core && state.tech.includes("deepAccess") &&
     [1,2].includes(state.sectors[target]) && surface(state.seed)[target]==="ruin" && !state.missions.some(mission=>mission.goal==="core");
+  const expeditionSpecialist=(mode:MissionGoal)=>mode==="outpost"||mode==="core"?"Miner":mode==="survey"?"Analyst":"Scout";
+  function expeditionPerks(state:Colony,id:number,mode:MissionGoal,others:number[],rovers:number[]) {
+    const job=member(state,id).job;
+    const jobs=others.map(person=>member(state,person).job);
+    const effects:string[]=[];
+    if(!jobs.includes(job)) {
+      if(job===expeditionSpecialist(mode)) {
+        const drone=rovers.some(rover=>state.loadouts[rover]?.includes("drone"));
+        if(!drone||mode==="outpost"||mode==="core") effects.push("−1 field sol");
+        if(mode==="survey") effects.push("+2 Science");
+      }
+      if(job==="Engineer") effects.push("−2 Power");
+      if(job==="Grower") effects.push("−2 Food");
+      if(job==="Empath") effects.push("−1 Food with partner");
+      if(job==="Miner"&&mode==="survey"&&rovers.some(rover=>state.loadouts[rover]?.includes("drill"))) effects.push("+2 Ore");
+    }
+    if(member(state,id).kind==="Synth") effects.push("No food ration");
+    return effects;
+  }
   function estimate(state:Colony,target:number,crew:number[],rovers:number[],deep=false) {
     const mode=deep?(canCore(state,target)?"core":null):missionGoal(state,target);
     const footBusy=state.missions.some(mission=>!mission.fleet.length);
@@ -415,7 +467,7 @@ export const Sim = (() => {
     if(!route) return;
     const distance=route.path.length-1;
     const travel=Math.max(1,Math.ceil(route.effort/(1+rovers.length)));
-    const specialist=mode==="outpost"||mode==="core"?"Miner":mode==="survey"?"Analyst":"Scout";
+    const specialist=expeditionSpecialist(mode);
     const field=Math.max(0,(mode==="core"?4:mode==="outpost"?2:1)-Number(jobs.includes(specialist))-Number(fittings.has("drone")));
     const duration=travel+field;
     const supplies:Stocks={
@@ -470,14 +522,23 @@ export const Sim = (() => {
     }
     state.missions=state.missions.filter(item=>item.arrives>state.sol);
   }
-  function moraleDrivers(state:Colony) {
+  function moraleDrivers(state:Colony,tavern=staffedType(state,"tavern")&&canPay(state,{food:upkeep(state).food+2,ice:2})) {
     const need=upkeep(state);
     return [
-      {label:"Emergency reserves low",delta:state.resources.food<need.food||state.resources.ice<need.ice?-1:0},
-      {label:"Reserves for several sols",delta:state.resources.food>=need.food*3&&state.resources.ice>=6?1:0},
-      {label:"Garden Dome in operation",delta:staffedType(state,"dome")?1:0}
+      {label:"Emergency reserves low",delta:state.resources.food<need.food||state.resources.ice<need.ice?-15:0},
+      {label:"Reserves for several sols",delta:state.resources.food>=need.food*3&&state.resources.ice>=6?10:0},
+      {label:"Crowded housing",delta:state.epoch>=1&&state.crew.length>=capacity(state)?-10:0},
+      {label:"Idle specialists",delta:-Math.min(15,idleWorkers(state).length*3)},
+      {label:"Garden Dome in operation",delta:staffedType(state,"dome")?10:0},
+      {label:"Tavern serving meals",delta:tavern?15:0},
+      {label:"Public reserves policy",delta:state.government.policy==="reserves"&&state.resources.food>=need.food*3&&state.resources.ice>=6?5:0},
+      {label:"Civic policy",delta:state.government.policy==="civic"&&tavern?5:0},
+      {label:"Local stewardship",delta:state.government.policy==="compact"?5:0},
+      {label:"Welfare coordinator",delta:commandPerks(state).includes("welfare")?10:0},
+      {label:"Broken freight commitments",delta:-Math.min(15,(state.freight?.missed??0)*5)}
     ];
   }
+  const moraleTarget=(state:Colony,tavern?:boolean)=>Math.max(15,Math.min(100,65+moraleDrivers(state,tavern).reduce((sum,item)=>sum+item.delta,0)));
   const crewWorldview=(state:Colony,id:number)=>worldview(state.seed,id,member(state,id).job);
   const freightOpen=(state:Colony)=>state.epoch>=1&&state.tech.includes("tradeRoutes")&&state.tech.includes("craftGoods");
   const governmentForm=(state:Colony)=>state.government.form??"council";
@@ -567,10 +628,7 @@ export const Sim = (() => {
   }
   function govern(state:Colony,shortage:string[],tavern:boolean) {
     const government=state.government;
-    const policy=government.policy;
-    const reserveBonus=policy==="reserves"&&state.resources.food>=upkeep(state).food*3&&state.resources.ice>=6;
-    const civicBonus=policy==="civic"&&tavern;
-    const change=shortage.length?-Math.min(8,3+shortage.length):moraleDrivers(state).reduce((sum,item)=>sum+item.delta,Number(tavern)*2+Number(reserveBonus)+Number(civicBonus)+Number(policy==="compact"));
+    const change=shortage.length?-Math.min(8,3+shortage.length):Math.sign(moraleTarget(state,tavern)-government.happiness);
     government.happiness=Math.max(0,Math.min(100,government.happiness+change));
     government.distressSols=government.happiness<=25?government.distressSols+1:0;
     if(state.sol>=government.nextElection) {
@@ -901,6 +959,15 @@ export const Sim = (() => {
         note(state,member(state,government.leader).name+" won the founding election.");
         break;
       }
+      case "command-upgrade": {
+        if(state.government.founding||typeof value!=="string"||!Object.hasOwn(commandUpgrades,value)) return false;
+        const perk=value as CommandPerk;
+        if(commandPerks(state).includes(perk)||!spend(commandUpgrades[perk].cost)) return false;
+        const upgrades=state.government.upgrades??={};
+        (upgrades[state.government.leader]??=[]).push(perk);
+        note(state,member(state,state.government.leader).name+" earned "+commandUpgrades[perk].name+".");
+        break;
+      }
       case "enact-policy": {
         if(state.government.founding||typeof value!=="string"||!Object.hasOwn(policies,value)) return false;
         const id=value as Policy;
@@ -1158,6 +1225,7 @@ export const Sim = (() => {
        government.happiness<0||government.happiness>100||!Number.isSafeInteger(government.nextElection)||
        government.nextElection<state.sol||
        ![government.distressSols,government.lastRecall,government.lastDeparture,government.lastRelief].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=state.sol)||
+       (government.upgrades!==undefined&&(!government.upgrades||!Object.values(government.upgrades).every(perks=>Array.isArray(perks)&&new Set(perks).size===perks.length&&perks.every(perk=>Object.hasOwn(commandUpgrades,perk)))))||
        !Array.isArray(government.events)||government.events.length>16||
        !market||!Number.isSafeInteger(market.period)||market.period<0||!market.used||
        !Object.values(market.used).every(n=>Number.isInteger(n)&&n>=0&&n<=marketLimit)) return false;
@@ -1174,7 +1242,7 @@ export const Sim = (() => {
       !Object.values(state.generated).every(validPerson) ||
       !Object.values(state.leader).every(choice=>choice===0||choice===1) ||
       !state.recruitment || !Number.isSafeInteger(state.recruitment.cycle) || !Number.isSafeInteger(state.recruitment.nextId) ||
-      state.recruitment.nextId<9 || !Array.isArray(state.recruitment.offers) || state.recruitment.offers.length>5 ||
+      state.recruitment.nextId<9 || !Array.isArray(state.recruitment.offers) || state.recruitment.offers.length>8 ||
       !state.recruitment.offers.every(offer=>validPerson(offer) && Number.isSafeInteger(offer.id) &&
         offer.id>=9 && offer.id<state.recruitment.nextId && !state.generated[offer.id] && offer.cost &&
         (offer.priorityUntil===undefined||Number.isSafeInteger(offer.priorityUntil)&&offer.priorityUntil>=1) &&
@@ -1317,8 +1385,8 @@ export const Sim = (() => {
     return state;
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
-    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
-    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,reliefCost,moraleDrivers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
+    fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,assignmentBonus,staffingOpportunity,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,expeditionSpecialist,expeditionPerks,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
+    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,recruitmentOfferLimit,commandUpgrades,commandPerks,reliefCost,moraleDrivers,moraleTarget,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 
 

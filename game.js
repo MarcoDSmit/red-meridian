@@ -174,7 +174,8 @@ function colony() {
   ${Sim.candidates(state,room,slot).map(person=>{
     const crew=Sim.member(state,person.id);
     const other=Sim.allRooms(state).find(candidate=>candidate?.slots.includes(person.id));
-    const label=safe(crew.name)+" · "+safe(crew.job)+(Sim.away(state,person.id)?" (away)":"")+(other && (other!==room || person.id!==id) ? " (moves from "+Sim.rooms[other.type].name+")":"");
+    const bonus=Sim.assignmentBonus(state,room,slot,person.id,local);
+    const label=safe(crew.name)+" · "+safe(crew.job)+(bonus?" · +"+bonus+" "+Sim.resources[spec.output]+"/sol":"")+(Sim.away(state,person.id)?" (away)":"")+(other && (other!==room || person.id!==id) ? " (moves from "+Sim.rooms[other.type].name+")":"");
     return `<option value="${person.id}" ${person.id===id?"selected":""}>${label}</option>`;
   }).join("")}</select></label>`).join("")}
   ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
@@ -336,15 +337,23 @@ function enableMapPan(viewport) {
 function planner(goal,plan) {
   const availableFleet=Sim.fleet(state).filter(id=>!Sim.inUse(state,id));
   const availableCrew=state.crew.filter(person=>!Sim.away(state,person.id));
+  const assigned=new Set(Sim.allRooms(state).flatMap(room=>room?.slots??[]));
   const teamSlots=2+2*transport.length;
   const labels={explore:"Chart terrain",survey:"Confirm deposits",outpost:"Establish settlement",core:"Recover the resonant core beneath these ruins"};
   return `<section class="expedition"><h3>${missionNames[goal]} expedition</h3>
     <p class="muted">${labels[goal]}. Crew return to their assigned rooms after the trip.</p>
     <fieldset><legend>Team · ${party.length}/${teamSlots}</legend>
-      ${availableCrew.map(({id})=>{
-        const person=Sim.member(state,id);
-        return `<label><input type="checkbox" data-team="${id}" ${party.includes(id)?"checked":party.length>=teamSlots?"disabled":""}> <span>${safe(person.name)} · ${safe(person.job)}</span></label>`;
-      }).join("")||"<p>No crew available.</p>"}</fieldset>
+      ${Array.from({length:Math.min(teamSlots,party.length+1)},(_,slot)=>{
+        const selected=party[slot];
+        const others=party.filter((_,index)=>index!==slot);
+        const perks=id=>Sim.expeditionPerks(state,id,goal,others,transport);
+        const specialistNeeded=!others.some(id=>Sim.member(state,id).job===Sim.expeditionSpecialist(goal));
+        const candidates=availableCrew.filter(person=>!others.includes(person.id)).sort((a,b)=>
+          Number(specialistNeeded)*(Number(Sim.member(state,b.id).job===Sim.expeditionSpecialist(goal))-Number(Sim.member(state,a.id).job===Sim.expeditionSpecialist(goal)))||
+          perks(b.id).length-perks(a.id).length||Number(assigned.has(a.id))-Number(assigned.has(b.id))||b.xp-a.xp);
+        return `<label class="slot"><small>Crew ${slot+1}</small><select data-team-slot="${slot}"><option value="">Unassigned</option>
+          ${candidates.map(({id})=>`<option value="${id}" ${id===selected?"selected":""}>${safe(Sim.member(state,id).name)} · ${safe(Sim.member(state,id).job)}${perks(id).length?" · "+perks(id).join(", "):""}${assigned.has(id)?" · working":""}</option>`).join("")}</select></label>`;
+      }).join("")}</fieldset>
     <fieldset><legend>Transport</legend><p class="muted">${state.missions.some(mission=>!mission.fleet.length)?"Foot team already deployed.":"Travel on foot or select available rovers."}</p>
       ${availableFleet.map(id=>`<label><input type="checkbox" data-rover="${id}" ${transport.includes(id)?"checked":transport.length>=party.length?"disabled":""}>
       <span>Rover ${id+1}${state.loadouts[id]?.length?" · "+state.loadouts[id].map(part=>Sim.modules[part].name).join(", "):""}</span></label>`).join("")||"<p>No idle rovers. Build a Transport Hangar at Vesper to add one.</p>"}</fieldset>
@@ -374,7 +383,7 @@ function governancePanel() {
   return `<section class="campaign-objective"><h3>${Sim.governments[Sim.governmentForm(state)].name} government</h3>
     <p>Leader approval <b>${Sim.approval(state)}%</b>${govt.trust?" · "+govt.trust+" trust from overrides":""}</p>
     <p><small>Approval combines living conditions, political alignment, trust and freight commitments. Each colonist backs the incumbent at 55% individual approval.</small></p>
-    ${event?`<details open><summary>Election snapshot · Sol ${event.sol} · ${event.votes} of ${event.voters} votes</summary>
+    ${event?`<details><summary>Election snapshot · Sol ${event.sol} · ${event.votes} of ${event.voters} votes</summary>
       ${convictionChart(event.convictions)}</details>`:convictionChart(Sim.convictionSummary(state))}
     <h3>Policy agenda</h3><p>Active policy · ${govt.policy?Sim.policies[govt.policy].name:"None"}</p>
     ${govt.policyVote?`<p>Last vote · ${govt.policyVote.yes} of ${govt.policyVote.total} supported · ${govt.policyVote.passed?"Enacted":"Rejected"}</p>`:""}
@@ -404,40 +413,48 @@ function leaderView() {
     return;
   }
   const briefs=Sim.dialogue(state);
+  const briefingDate=brief=>brief.id.startsWith("command-")?Number(brief.id.split("-").at(-1)):
+    brief.id.startsWith("month-")?Number(brief.id.split("-").at(-1))*28+1:
+    brief.id.startsWith("year-eve-")?Number(brief.id.split("-").at(-1))*336:0;
+  const recentBriefs=[...briefs].reverse().sort((a,b)=>briefingDate(b)-briefingDate(a));
   const government=state.government;
   const commander=Sim.member(state,government.leader);
   const portrait=portraitStyle(government.leader,state.seed,commander.kind);
-  const electionBrief=briefs.find(brief=>brief.id==="command-"+government.events[0]?.sol && state.leader[brief.id]===undefined);
-  const selected=briefs.find(brief=>brief.id===selectedBrief)??electionBrief??briefs.findLast(brief=>state.leader[brief.id]===undefined)??briefs.at(-1);
+  const selected=briefs.find(brief=>brief.id===selectedBrief)??recentBriefs.find(brief=>state.leader[brief.id]===undefined)??recentBriefs[0];
   const event=government.events.find(event=>selected.id==="command-"+event.sol);
   const speaker=event?Sim.member(state,event.leader).name:
     selected.id.startsWith("month-")?"Monthly command report":"Mara Vale · Founder’s journal";
   const distress=100-government.happiness;
   const cooldown=government.lastRelief>0?Math.max(0,government.lastRelief+28-state.sol):0;
   $("#view").innerHTML=`<div class="pane"><div class="dossier-head"><span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
-    <div><p class="eyebrow">VESPER COMMAND</p><h2>Commander ${safe(commander.name)}</h2><p class="muted">Month ${Math.floor((state.sol-1)/28)+1} · Sol ${state.sol}</p></div></div>
-    <section class="civic-panel"><header><h3>Colony morale</h3><span><b>${government.happiness}% happy</b> · ${distress}% distress</span></header>
-      <meter min="0" max="100" low="26" high="55" optimum="100" value="${government.happiness}" aria-label="Colony happiness"></meter>
-      <p>Annual election on sol <b>${government.nextElection}</b>. A majority of colonists must back the incumbent. Missed freight deliveries reduce each colonist’s approval.</p>
-      ${government.distressSols?`<p class="bad">Severe distress for ${government.distressSols} consecutive sols.</p>`:""}
-      <p class="muted">${Sim.moraleDrivers(state).filter(driver=>driver.delta).map(driver=>driver.label).join(" · ")||"Morale is stable unless the colony has to ration supplies."}</p>
-      <p>${action("relief",0,"Communal meal · "+cost(Sim.reliefCost),!cooldown&&government.happiness<100&&Sim.canPay(state,Sim.reliefCost))}
-      ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
-    </section>
-    ${governancePanel()}
-    ${crisisBriefing()}
-    ${freightCouncil()}
+    <div><p class="eyebrow">VESPER COMMAND</p><h2>Commander ${safe(commander.name)}</h2><p class="muted">Command level ${1+Sim.commandPerks(state).length} · Month ${Math.floor((state.sol-1)/28)+1} · Sol ${state.sol}</p></div></div>
     <div class="dialogue"><p class="eyebrow">${safe(speaker)}</p><h3>${safe(selected.title)}</h3><blockquote>${safe(selected.line)}</blockquote>
     ${state.leader[selected.id]===undefined?`<div class="dialogue-options">${selected.options.map((option,i)=>
       action("leader",briefs.indexOf(selected),safe(option),true,String(i))).join("")}</div>`:
       `<div class="dialogue-reply"><p class="muted">You · ${safe(selected.options[state.leader[selected.id]])}</p><blockquote>${safe(selected.replies[state.leader[selected.id]])}</blockquote></div>`}
-    </div></div>`;
+    </div>
+    <section class="civic-panel"><header><h3>Colony morale</h3><span><b>${government.happiness}% happy</b> · ${distress}% distress</span></header>
+      <meter min="0" max="100" low="26" high="55" optimum="100" value="${government.happiness}" aria-label="Colony happiness"></meter>
+      <p>Annual election on sol <b>${government.nextElection}</b>. A majority of colonists must back the incumbent. Missed freight deliveries reduce each colonist’s approval.</p>
+      ${government.distressSols?`<p class="bad">Severe distress for ${government.distressSols} consecutive sols.</p>`:""}
+      <p>Sustainable happiness <b>${Sim.moraleTarget(state)}%</b></p>
+      <details><summary>Living conditions</summary><ul>${Sim.moraleDrivers(state).filter(driver=>driver.delta).map(driver=>`<li>${driver.label} · ${driver.delta>0?"+":""}${driver.delta}</li>`).join("")}</ul><p class="muted">Base morale is 65%. Rationing causes an immediate drop. Otherwise morale moves one point per sol toward the sustainable level.</p></details>
+      <p>${action("relief",0,"Communal meal · "+cost(Sim.reliefCost),!cooldown&&government.happiness<100&&Sim.canPay(state,Sim.reliefCost))}
+      ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
+    </section>
+    ${crisisBriefing()}
+    <details data-command-panel="training" class="campaign-objective"><summary>Commander training · Level ${1+Sim.commandPerks(state).length}</summary><div class="cards">${Object.entries(Sim.commandUpgrades).map(([id,perk])=>`<section class="card"><h3>${perk.name}</h3><p>${perk.desc}</p>${Sim.commandPerks(state).includes(id)?"<p>Acquired</p>":action("command-upgrade",0,"Train · "+cost(perk.cost),Sim.canPay(state,perk.cost),id)}</section>`).join("")}</div></details>
+    <details data-command-panel="government" class="campaign-objective"><summary>Government and policies</summary>${governancePanel()}</details>
+    <details data-command-panel="freight" class="campaign-objective"><summary>Freight Cooperative</summary>${freightCouncil()}</details>
+    </div>`;
   $("#detail").innerHTML=`<h2>Command archive</h2><p class="muted">Briefings open at story milestones, after leadership votes, and each 28-sol month.</p>
-    ${(state.crisisReports??[]).slice().reverse().map(report=>`<p><button data-crisis-report="${report.epoch}">${crises[report.epoch].name} · Sol ${report.sol}</button></p>`).join("")}
-    ${government.events.length?`<ol class="leadership-history">${government.events.slice(0,4).map(event=>
+    <div class="briefings">${[
+      ...recentBriefs.map(brief=>({date:briefingDate(brief),html:`<button data-brief="${brief.id}" aria-pressed="${brief===selected}">${safe(brief.title)}${state.leader[brief.id]===undefined?" · New":""}</button>`})),
+      ...(state.crisisReports??[]).slice().reverse().map(report=>({date:report.sol,html:`<button data-crisis-report="${report.epoch}">${crises[report.epoch].name} · Sol ${report.sol}</button>`}))
+    ].sort((a,b)=>b.date-a.date).map(entry=>entry.html).join("")}</div>
+    ${government.events.length?`<details><summary>Election history</summary><ol class="leadership-history">${government.events.slice(0,4).map(event=>
       `<li>Sol ${event.sol} · ${event.type==="founding"?"Founding election":event.type==="recall"?"Recall":"Election"}<br><b>${safe(Sim.member(state,event.leader).name)}</b>
-       ${event.leader===event.previous?"retained command":"took command"} · ${event.happiness}% happiness</li>`).join("")}</ol>`:""}
-    <div class="briefings">${briefs.map(brief=>`<button data-brief="${brief.id}" aria-pressed="${brief===selected}">${safe(brief.title)}${state.leader[brief.id]===undefined?" · New":""}</button>`).join("")}</div>`;
+       ${event.leader===event.previous?"retained command":"took command"} · ${event.happiness}% happiness</li>`).join("")}</ol></details>`:""}`;
 }
 
 function freightCouncil() {
@@ -661,6 +678,7 @@ function drawStars() {
 
 function render() {
   const focused=document.activeElement;
+  const commandPanels=[...document.querySelectorAll("[data-command-panel][open]")].map(panel=>panel.dataset.commandPanel);
   $("#step").disabled=Boolean(state.government.founding);
   $("#turn-length").value=String(state.turnLength??1);
   $("#step").textContent=state.turnLength===7?"End week":"End sol";
@@ -680,6 +698,10 @@ function render() {
   }).join("")+`<button class="stock morale-chip" data-view="leader"><span>Happiness</span><strong>${state.government.happiness}%</strong>
     <small>${100-state.government.happiness}% distress</small></button>`;
   ({colony,map:planet,crew:crewView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  for(const panel of commandPanels) {
+    const restored=$(`[data-command-panel="${panel}"]`);
+    if(restored) restored.open=true;
+  }
   $("#log").innerHTML=state.log.slice(0,7).map(entry=>`<li><b>Sol ${entry.sol}</b> · ${safe(entry.text)}</li>`).join("");
   if(identity?.length && !focused.isConnected) {
     const replacement=Array.from(document.querySelectorAll("button")).find(button=>identity.every(([attr,value])=>button.dataset[attr]===value));
@@ -775,6 +797,13 @@ document.addEventListener("click",event=>{
     Sim.act(state,name,Number(index),Number(value));
   } else if(name) Sim.act(state,name,Number(index),value,selectedSite);
   else if(button.id==="step") {
+    const vacancy=Sim.staffingOpportunity(state);
+    if(vacancy&&!confirm(Sim.member(state,vacancy.person.id).name+" is unassigned and fits a vacant "+Sim.rooms[Sim.layout(state,vacancy.site)[vacancy.bay].type].name+" slot. End the turn anyway? Cancel opens the building.")) {
+      selectedSite=vacancy.site;selectedRoom=vacancy.bay;setView("colony");
+      render();
+      $(`[data-slot="${vacancy.slot}"]`)?.focus();
+      return;
+    }
     if(!Sim.hasResearchGoal(state)&&!confirm("No research goal is selected. New research points will be lost on this turn. End the turn anyway? Cancel opens Research.")) {
       setView("research");
       render();
@@ -845,19 +874,20 @@ document.addEventListener("change",async event=>{
     flightCrew=target.checked?[...flightCrew,id]:flightCrew.filter(member=>member!==id);
     render();
     $(`[data-flight-crew="${id}"]`)?.focus({preventScroll:true});
-  } else if(target.matches("[data-team],[data-rover]")) {
-    if(target.dataset.team!==undefined) {
-      const id=Number(target.dataset.team);
-      party=target.checked?[...party,id]:party.filter(member=>member!==id);
-      transport=transport.slice(0,party.length);
-    } else {
+  } else if(target.matches("[data-team-slot]")) {
+    const slot=Number(target.dataset.teamSlot);
+    if(target.value==="") party.splice(slot,1);
+    else party[slot]=Number(target.value);
+    transport=transport.slice(0,party.length);
+    party=party.slice(0,2+transport.length*2);
+    render();
+    $(`[data-team-slot="${slot}"]`)?.focus({preventScroll:true});
+  } else if(target.matches("[data-rover]")) {
       const id=Number(target.dataset.rover);
       transport=target.checked?[...transport,id]:transport.filter(rover=>rover!==id);
       party=party.slice(0,2+transport.length*2);
-    }
-    const selector=target.dataset.team!==undefined?`[data-team="${target.dataset.team}"]`:`[data-rover="${target.dataset.rover}"]`;
     render();
-    $(selector)?.focus({preventScroll:true});
+    $(`[data-rover="${id}"]`)?.focus({preventScroll:true});
   } else if(target.matches("[data-slot]")) {
     Sim.act(state,"assign",selectedRoom,{slot:Number(target.dataset.slot),id:target.value===""?null:Number(target.value)},selectedSite);
     const slot=target.dataset.slot;
