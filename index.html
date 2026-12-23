@@ -27,19 +27,28 @@
   <div class="brand"><span class="mark">◉</span><div><h1>Far Meridian</h1><p>VESPER COLONY</p></div></div>
   <div id="clock"></div>
   <div class="time-controls" aria-label="Turn controls">
-    <button data-difficulty-open>Difficulty</button><label>Turn <select id="turn-length" aria-label="Turn length"><option value="1">One sol</option><option value="7">One week</option></select></label><button id="step">End sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
+    <label>Turn <select id="turn-length" aria-label="Turn length"><option value="1">One sol</option><option value="7">One week</option></select></label><button id="step">End sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
   </div>
 </header>
 <div id="game-time-guide" hidden></div><div id="stocks" class="stocks" aria-label="Colony resources"></div>
 <main>
-  <nav aria-label="Game views"><button data-view="colony">Settlements</button><button data-view="map">Maps</button><button data-view="crew">Crew</button><button data-view="arrivals">Arrivals</button><button data-view="leader">Commander</button><button data-view="research">Research</button><button data-view="trade">Trade</button></nav>
+  <nav class="game-nav" aria-label="Game views">
+    <button data-view="hq">Headquarters</button>
+    <button data-view="colony">Settlements</button>
+    <button data-view="map">Maps</button>
+    <button data-view="crew">Crew</button>
+    <button data-view="arrivals">Arrivals</button>
+    <button data-view="research">Research</button>
+    <button data-view="trade">Trade</button>
+    <button data-view="leader">Commander</button>
+  </nav>
   <div class="layout">
     <section class="primary" aria-label="Current view"><div id="view"></div></section>
     <aside><div id="detail"></div><section class="log"><h2>Mission log</h2><ol id="log"></ol></section></aside>
   </div>
 </main>
-<footer><span id="save-status"></span><button id="export">Export save</button><button id="import">Import save</button><input id="save-file" type="file" accept=".json,application/json" hidden><button id="restart">New colony</button></footer>
-<button id="return-landing" class="return-link">Mission briefing</button></div><dialog id="difficulty-dialog" aria-labelledby="difficulty-heading">
+<footer><span id="save-status"></span><details class="session-settings"><summary>Game settings and saves</summary><div class="actions"><button data-difficulty-open>Difficulty</button><button id="export">Export save</button><button id="import">Import save</button><input id="save-file" type="file" accept=".json,application/json" hidden><button id="restart">New colony</button><button id="return-landing">Mission briefing</button></div></details></footer>
+</div><dialog id="difficulty-dialog" aria-labelledby="difficulty-heading">
   <form id="difficulty-form">
     <h2 id="difficulty-heading">Colony difficulty</h2>
     <div class="difficulty-options">

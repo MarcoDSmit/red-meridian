@@ -107,7 +107,6 @@ function Dossier({state,selected}:Props) {
   const {name:crewName,trait,kind:origin}=Sim.member(state,id);
   const kind=Sim.kind(state,person);
   const [name,bio]=(id===0&&id!==state.government.leader?["Mara Vale",CrewStories[0][1]]:CrewStories[id])??[crewName,"Recruited through the Vesper settlement network."];
-  const needs=Object.fromEntries(Object.entries(Sim.upkeep(state)).filter(([,amount])=>amount));
   return <>
     <div className="dossier-head"><Portrait id={id} seed={state.seed} origin={origin}/><div>
       <p className="eyebrow">{id===state.government.leader?"COLONY LEADER":"CREW DOSSIER"}</p><h2>{name}</h2>
@@ -120,7 +119,7 @@ function Dossier({state,selected}:Props) {
     <p><button data-resonant-help>What is a Resonant colonist?</button></p>
     {person.ascended && <p>Resonant · an ascended colonist attuned to the alien signal, gaining +2 output in Relays and Garden Domes and able to establish First Contact.</p>}
     {state.tech.includes("resonanceStudies") && !person.ascended && <p><button data-action="ascend" data-index={id} disabled={Sim.level(person)<3 || !Sim.canPay(state,Sim.ascensionCost)}>Transcend · {<Amounts values={Sim.ascensionCost}/>}</button><br/><small>Requires level 3. Resonant crew gain +2 output in Relays and Garden Domes and can staff the relay for First Contact.</small></p>}
-    <p><small>Colony upkeep · {<Amounts values={needs}/>} per sol. Active crew gain XP when all rations are met.</small></p>
+    <p><small>Active crew gain XP when all rations are met.</small></p>
   </>;
 }
 

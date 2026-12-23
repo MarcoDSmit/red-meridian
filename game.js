@@ -14,7 +14,7 @@ const $ = selector => document.querySelector(selector);
 const safe = value => String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
 let state=Sim.fresh();
 let started=false, startDifficulty="standard";
-let currentView="colony", selectedRoom=2, selectedSector=13, selectedCrew=0, message="";
+let currentView="hq", selectedRoom=2, selectedSector=13, selectedCrew=0, message="";
 let db, pendingSave="", saveSequence=0;
 let party=[], transport=[], selectedBrief="", selectedSite=homeSector;
 let deepTask=false, researchFocus="", destinationFocus=0, flightCrew=[];
@@ -125,10 +125,10 @@ function colony() {
       <b>${Sim.rooms[room.type].name}</b>
       <small>${room.buildDue?"Building · Sol "+room.buildDue:room.upgradeDue?"Upgrading · Sol "+room.upgradeDue:"Lv "+room.level}${!room.buildDue&&room.slots.length?` · <span class="workers" aria-label="${room.slots.filter(id=>id!==null).length} of ${room.slots.length} staffed">${room.slots.map(id=>id===null?"○":"●").join(" ")}</span>`:""}</small>`:"+ Build"}</button>`;
   }).join("");
-  $("#view").innerHTML=`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
-  ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id,state))}</button>`).join("")}</div>
+  $("#view").innerHTML=`${Object.keys(state.sites).length?`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
+  ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id,state))}</button>`).join("")}</div>`:""}
   <div class="settlement-nav"><button data-action="rename" data-index="0">Rename ${safe(localName)}</button>
-    <button data-pick-room="0" aria-pressed="${selectedRoom>=0&&!district}">Core bays</button>
+    ${plans.length?`<button data-pick-room="0" aria-pressed="${selectedRoom>=0&&!district}">Core bays</button>`:""}
     ${plans.map((id,index)=>`<button data-pick-room="${base+index*Sim.districtSize}" aria-pressed="${district===id}">${Sim.districts[id].name}</button>`).join("")}
     <button data-pick-room="-1" aria-pressed="${selectedRoom===-1}">Expand settlement</button></div>
   <div class="scene"><canvas id="landscape" width="1000" height="570" aria-hidden="true"></canvas>
@@ -542,6 +542,100 @@ function arrivalsView() {
   renderCrew($("#view"),$("#detail"),{state,selected:selectedCrew},true);
 }
 
+function headquarters(forecast,shortages) {
+  const idle=Sim.idleWorkers(state);
+  const rooms=Sim.allRooms(state).filter(Boolean);
+  const vacancies=rooms.flatMap(room=>room.slots).filter(id=>id===null).length;
+  const berths=Sim.capacity(state)-state.crew.length;
+  const projects=Sim.projectState(state);
+  const tech=Sim.technologies.find(item=>item.id===projects.research);
+  const commissioning=projects.commissioning;
+  const final=state.epoch===Sim.epochs.length-1;
+  const requirements=final?Sim.concordRequirements(state):Sim.gateRequirements(state);
+  const met=requirements.filter(item=>item.ok).length;
+  const need=Sim.upkeep(state);
+  const delta=id=>forecast.resources[id]-state.resources[id];
+  const priority=[];
+  const add=(title,body,button,urgent=false)=>priority.push({title,body,button,urgent});
+  const link=(view,label)=>`<button data-view="${view}">${label}</button>`;
+  const roomLink=(types,label)=>{
+    for(const site of [homeSector,...Object.keys(state.sites).map(Number)]) {
+      const bay=Sim.layout(state,site).findIndex(room=>room&&!room.buildDue&&types.includes(room.type));
+      if(bay>=0) return `<button data-hq-room="${bay}" data-hq-site="${site}">${label}</button>`;
+    }
+    return link("colony",label);
+  };
+  const supply=(id,productionTarget)=>{
+    const net=delta(id);
+    const days=net<0?Math.floor(state.resources[id]/-net):null;
+    const reserve=need[id]>0?Math.floor(state.resources[id]/need[id]):null;
+    const status=shortages.includes(id)?"Shortage next sol":days===null?"Stable at forecast rate":days+" sols at forecast rate";
+    if((shortages.includes(id)||days!==null&&days<=5)&&!(id==="ice"&&state.epoch===0&&Sim.crisisPending(state)&&state.sectors[13]!==2)) add(Sim.resources[id]+" reserves",status,
+      productionTarget,shortages.includes(id)||days<=2);
+    return `<article class="hq-stat"><span>${icon(id)} ${Sim.resources[id]}</span><strong class="${shortages.includes(id)?"bad":net>=0?"good":""}">${state.resources[id]}</strong><small>${status} · ${net>=0?"+":""}${net}/sol</small>
+      ${reserve===null?"":`<small>${reserve} sols of crew rations before production</small>`}</article>`;
+  };
+  if(state.government.founding) add("Founding election","Choose a government and elect your first commander.",link("leader","Elect leader"),true);
+  const food=supply("food",roomLink(["farm","dome"],"Manage food production"));
+  const ice=supply("ice",state.epoch===0&&state.sectors[13]!==2?`<button data-signal="13">Open ice field</button>`:link("colony","Manage supplies"));
+  if(shortages.includes("power")||delta("power")<0&&state.resources.power<=-delta("power")*5)
+    add("Power reserves","Power production needs attention.",roomLink(["solar","fluxArray"],"Manage power"),true);
+  if(Sim.crisisPending(state)) add(crises[state.epoch].name,crises[state.epoch].objective,
+    state.epoch===0&&state.sectors[13]!==2?`<button data-signal="13">Plan ice expedition</button>`:link(state.epoch===0?"map":"research","Review objective"),state.epoch===0&&shortages.includes("ice"));
+  const opportunity=Sim.staffingOpportunity(state);
+  if(opportunity) add("Staffing opportunity",safe(Sim.member(state,opportunity.person.id).name)+" fits a vacant "+Sim.rooms[Sim.layout(state,opportunity.site)[opportunity.bay].type].name+" slot.",
+    `<button data-hq-room="${opportunity.bay}" data-hq-site="${opportunity.site}">Assign worker</button>`);
+  else if(idle.length&&vacancies) add("Unassigned crew",idle.length+" idle workers and "+vacancies+" vacant slots.",link("colony","Review assignments"));
+  if(vacancies&&!idle.length&&berths>0) add("Open work slots",vacancies+" slots can be staffed by new recruits.",link("arrivals","Review applicants"));
+  if(vacancies&&!idle.length&&berths<=0) add("Housing capacity",vacancies+" vacant work slots but no free berths.",link("colony","Expand housing"));
+  if(!Sim.hasResearchGoal(state)&&Sim.technologies.some(t=>!state.tech.includes(t.id)&&Sim.eligible(state,t)&&Sim.techRequirements(state,t).every(item=>item.ok)))
+    add("Research idle","Choose a goal before the next sol.",link("research","Choose project"));
+  if(!final&&met===requirements.length&&!commissioning) add("Epoch commissioning","All advancement requirements are met. Review the first instalment.",link("research","Begin commissioning"));
+  if(!final&&Sim.commissioningReady(state)) add("Epoch ready for advancement","Commissioning research is finished. Review the final payment.",link("research","Review advancement"));
+  if(state.government.happiness<55) add("Low morale","Improve living conditions and review political approval.",link("leader","Review morale"),true);
+  const manufactured=["spice","roverKit","shipKit"].filter(id=>state.resources[id]>0||delta(id)>0);
+  const surplus=Sim.tradeOpen(state)?[...new Set(Sim.visitors(state.sol).flatMap(id=>Sim.traders[id].buys))]
+    .filter(id=>!manufactured.includes(id)&&state.resources[id]>0&&delta(id)>0):[];
+  const goods=[...manufactured,...surplus];
+  const trade=goods.length?goods.map(id=>`<div><span>${icon(id)} ${Sim.resources[id]}</span><b>${state.resources[id]}</b><small class="${delta(id)>0?"good":""}">${delta(id)>=0?"+":""}${delta(id)}/sol</small></div>`).join(""):"<p>No manufactured trade goods in stock.</p>";
+  const researchTotal=tech?Sim.researchPoints(tech):0;
+  const progress=tech?projects.progress[tech.id]??0:0;
+  const payment=final?Sim.concordCost:Sim.commissioningCost(state);
+  const missing=Object.fromEntries(Object.entries(payment).filter(([id,amount])=>state.resources[id]<amount)
+    .map(([id,amount])=>[id,amount-state.resources[id]]));
+  const work=[homeSector,...Object.keys(state.sites).map(Number)].flatMap(site=>Sim.layout(state,site).flatMap(room=>
+    room&&(room.buildDue||room.upgradeDue)?[{due:room.buildDue??room.upgradeDue,name:Sim.rooms[room.type].name+" · "+Sim.siteName(site,state)}]:[]));
+  const queue=[...work,...state.missions.map(mission=>({due:mission.arrives,name:missionNames[mission.goal]+" · "+Sim.siteName(mission.target,state)})),
+    ...state.campaign.flights.map(flight=>({due:flight.arrives,name:Sim.destinations[flight.destination].name+" · "+flight.goal})),
+    ...(projects.training?[{due:projects.training.ready,name:"Specialist training"}]:[]),
+    ...(state.recruitment.request?[{due:state.recruitment.request.due,name:"Recruitment response"}]:[])].sort((a,b)=>a.due-b.due);
+  $("#view").innerHTML=`<div class="pane headquarters">
+    <header class="hq-heading"><div><p class="eyebrow">${safe(Sim.siteName(homeSector,state))}</p><h2>Headquarters</h2></div><p class="muted">${state.crew.length} colonists · ${1+Object.keys(state.sites).length} settlements</p></header>
+    <div class="hq-metrics">
+      ${food}${ice}
+      <article class="hq-stat"><span>Unassigned crew</span><strong>${idle.length}</strong><small>${vacancies} vacant worker slots</small></article>
+      <article class="hq-stat"><span>Housing</span><strong>${Math.max(0,berths)} free</strong><small>${state.crew.length}/${Sim.capacity(state)} berths occupied</small></article>
+      <article class="hq-stat"><span>Happiness</span><strong class="${state.government.happiness<55?"bad":"good"}">${state.government.happiness}%</strong><small>Sustainable ${Sim.moraleTarget(state)}% · Approval ${Sim.approval(state)}%</small></article>
+      <article class="hq-stat"><span>Recruitment</span><strong>${state.recruitment.offers.length} available</strong><small>${Sim.recruitmentPower(state)} broadcast power</small></article>
+    </div>
+    <section class="hq-panel"><h3>Priorities</h3>${priority.length?priority.sort((a,b)=>Number(b.urgent)-Number(a.urgent)).map(item=>`<article class="hq-priority"><div><strong class="${item.urgent?"bad":""}">${item.title}</strong><p>${item.body}</p></div>${item.button}</article>`).join(""):"<p>No immediate roadblocks in the current forecast.</p>"}</section>
+    <div class="hq-progress">
+      <section class="hq-panel"><h3>Research</h3>${tech?`<p><b>${tech.name}</b></p><progress value="${progress}" max="${researchTotal}"></progress><p>${progress}/${researchTotal} research points</p>`:commissioning&&!Sim.commissioningReady(state)?"<p>Epoch commissioning is the current goal.</p>":"<p>No technology selected.</p>"}</section>
+      <section class="hq-panel"><h3>${final?"Concord":"Next epoch · "+Sim.epochs[state.epoch+1]}</h3>
+        ${final&&state.campaign.concord?"<p class='good'>Concord ratified.</p>":`<progress value="${met}" max="${requirements.length||1}"></progress><p>${met}/${requirements.length} requirements met</p>
+        ${requirements.filter(item=>!item.ok).map(item=>`<small class="hq-requirement">○ ${item.label}</small>`).join("")}`}
+        ${!final?`<p>Commissioning · ${commissioning?.points??0}/${Sim.commissioningPoints(state)} points</p>`:""}
+        ${!final||!state.campaign.concord?`<p><small>${final?"Concord cost":commissioning?"Final payment":"First payment"} ${cost(payment)}</small></p>
+        ${Object.keys(missing).length?`<p class="bad"><small>Still needed ${cost(missing)}</small></p>`:""}`:""}</section>
+    </div>
+    <section class="hq-panel"><h3>Trade goods and surplus</h3><div class="hq-goods">${trade}</div>${goods.length?link("trade","Open exchange"):""}</section>
+  </div>`;
+  const queueEntry=item=>`<li><b>Sol ${item.due}</b><br>${safe(item.name)}</li>`;
+  $("#detail").innerHTML=`<h2>Upcoming activity</h2>${queue.length?`<ol class="hq-queue">${queue.slice(0,6).map(queueEntry).join("")}</ol>
+    ${queue.length>6?`<details><summary>${queue.length-6} more scheduled events</summary><ol class="hq-queue">${queue.slice(6).map(queueEntry).join("")}</ol></details>`:""}`:"<p class='muted'>No construction or expeditions pending.</p>"}
+    ${state.government.founding?"":`<p>Next election · Sol <b>${state.government.nextElection}</b></p>`}`;
+}
+
 function setView(view) {
   const crewViews=["crew","arrivals"];
   if(crewViews.includes(currentView)&&!crewViews.includes(view)) leaveCrew();
@@ -703,9 +797,9 @@ function render() {
     const delta=forecast.resources[id]-state.resources[id];
     return `<div class="stock"><span>${icon(id)} ${label}</span><strong>${state.resources[id]}</strong>
     <small class="${shortages.includes(id)||delta<0?"bad":delta>0?"good":""}">${shortages.includes(id)?"Shortage":(delta>0?"+":"")+delta+" / sol"}</small></div>`;
-  }).join("")+`<button class="stock morale-chip" data-view="leader"><span>Happiness</span><strong>${state.government.happiness}%</strong>
-    <small>${100-state.government.happiness}% distress</small></button>`;
-  ({colony,map:planet,crew:crewView,arrivals:arrivalsView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  }).join("");
+  ({hq:()=>headquarters(forecast,shortages),colony,map:planet,crew:crewView,arrivals:arrivalsView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  $(".log").hidden=currentView!=="hq";
   for(const panel of commandPanels) {
     const restored=$(`[data-command-panel="${panel}"]`);
     if(restored) restored.open=true;
@@ -740,7 +834,7 @@ document.addEventListener("click",event=>{
   if(button.id==="briefing-toggle" || button.id==="time-help") {toggleGuide(button);return;}
   if(button.id==="enter") {
     if(!started){Sim.setDifficulty(state,startDifficulty);started=true;}
-    if(state.government.founding) setView("leader");
+    setView("hq");
     $("#landing").hidden=true;
     $("#game-shell").hidden=false;
     render();
@@ -755,7 +849,10 @@ document.addEventListener("click",event=>{
     $("#enter").focus();
     return;
   }
-  if(view) {setView(view);if(view==="leader") selectedBrief="";}
+  if(button.dataset.hqRoom!==undefined) {
+    selectedSite=Number(button.dataset.hqSite);selectedRoom=Number(button.dataset.hqRoom);setView("colony");
+  }
+  else if(view) {setView(view);if(view==="leader") selectedBrief="";}
   else if(pickRoom!==undefined) selectedRoom=Number(pickRoom);
   else if(pickSector!==undefined) {
     if(suppressMapClick && event.detail>0) {suppressMapClick=false;return;}
@@ -847,7 +944,7 @@ document.addEventListener("click",event=>{
     if(input===null) return;
     state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
     party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];
-    setView("leader"); selectedRoom=2;selectedSector=13;selectedCrew=0;message="";
+    setView("hq"); selectedRoom=2;selectedSector=13;selectedCrew=0;message="";
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
@@ -856,6 +953,7 @@ document.addEventListener("click",event=>{
     return;
   } else if(button.id==="import") {$("#save-file").click();return;}
   else return;
+  if(wasFounding&&name==="found-government"&&!state.government.founding) setView("hq");
   render();
   const report=state.crisisReports?.at(-1);
   if(button.id!=="restart"&&report!==previousCrisis) showCrisis(report);
@@ -913,7 +1011,7 @@ document.addEventListener("change",async event=>{
       const data=decode(JSON.parse(await file.text()));
       if(!data) throw Error();
       if(confirm("Replace the current colony with this save?")) {
-        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
+        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("hq");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
       }
     } catch {message="Import failed. Choose a valid Far Meridian save.";}
     target.value="";
