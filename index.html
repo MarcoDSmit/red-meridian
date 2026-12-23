@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Red Meridian — Colony Sim</title>
+<title>Far Meridian — Colony Sim</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="./build/red-meridian.js"></script>
 </head>
@@ -12,7 +12,7 @@
   <canvas id="landing-art" width="1000" height="570" aria-hidden="true"></canvas>
   <div class="landing-copy">
     <p class="eyebrow">VESPER EXPEDITION / SOL 01</p>
-    <h1 id="landing-title">Red Meridian</h1>
+    <h1 id="landing-title">Far Meridian</h1>
     <p class="intro">Four people, one lander, and a signal nobody can explain.</p>
     <p>Commander Mara Vale brings the crew down in Vesper Basin with enough supplies to get started. The survey says there’s ice to the east. Deep beneath the landing site, an old signal repeats at the same hour every night.</p>
     <p>Build a settlement into the crater wall. Assign specialists, scout the basin for supplies, and follow the signal from the first landing to First Contact, then build ports and settlements across three galaxies.</p>
@@ -24,7 +24,7 @@
 </section>
 <div id="game-shell" hidden>
 <header class="top">
-  <div class="brand"><span class="mark">◉</span><div><h1>Red Meridian</h1><p>VESPER COLONY</p></div></div>
+  <div class="brand"><span class="mark">◉</span><div><h1>Far Meridian</h1><p>VESPER COLONY</p></div></div>
   <div id="clock"></div>
   <div class="time-controls" aria-label="Turn controls">
     <button data-difficulty-open>Difficulty</button><label>Turn <select id="turn-length" aria-label="Turn length"><option value="1">One sol</option><option value="7">One week</option></select></label><button id="step">End sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
@@ -70,6 +70,16 @@
   <h2 id="crisis-title"></h2>
   <div id="crisis-content"></div>
   <form method="dialog" class="actions"><button type="submit" autofocus>Continue</button></form>
+</dialog>
+<dialog id="epoch-dialog" aria-labelledby="epoch-title">
+  <h2 id="epoch-title"></h2>
+  <div id="epoch-content"></div>
+  <form method="dialog" class="actions"><button type="submit" autofocus>Continue</button></form>
+</dialog>
+<dialog id="resonant-dialog" aria-labelledby="resonant-title">
+  <h2 id="resonant-title">Becoming Resonant</h2>
+  <div id="resonant-content"></div>
+  <form method="dialog" class="actions"><button type="submit" autofocus>Close</button></form>
 </dialog>
 </body>
 </html>

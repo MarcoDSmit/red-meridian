@@ -1,5 +1,6 @@
 import {breakthroughQuotes} from "./breakthroughs";
 import {crises} from "./crises";
+import {epochAddresses} from "./epoch-addresses";
 import {Sim} from "./sim";
 import {drawAtlas, drawRoutes, drawSettlements, rowScale} from "./atlas";
 import {planetWidth, planetHeight, sectors, sectorAt, homeSector} from "./world";
@@ -443,6 +444,7 @@ function leaderView() {
       ${cooldown?`<small>Available again in ${cooldown} sols.</small>`:""}</p>
     </section>
     ${crisisBriefing()}
+    <p><button id="epoch-briefing">Read ${Sim.epochs[state.epoch]} briefing</button></p>
     <details data-command-panel="training" class="campaign-objective"><summary>Commander training · Level ${1+Sim.commandPerks(state).length}</summary><div class="cards">${Object.entries(Sim.commandUpgrades).map(([id,perk])=>`<section class="card"><h3>${perk.name}</h3><p>${perk.desc}</p>${Sim.commandPerks(state).includes(id)?"<p>Acquired</p>":action("command-upgrade",0,"Train · "+cost(perk.cost),Sim.canPay(state,perk.cost),id)}</section>`).join("")}</div></details>
     <details data-command-panel="government" class="campaign-objective"><summary>Government and policies</summary>${governancePanel()}</details>
     <details data-command-panel="freight" class="campaign-objective"><summary>Freight Cooperative</summary>${freightCouncil()}</details>
@@ -566,6 +568,7 @@ function research() {
     ${state.complete?"<p>Something beneath the basin answered. You can now turn the signal into an orbital programme.</p>":
     `${checkList([{label:"Recover a core at a surveyed ruin via Deep access",ok:state.campaign.core},
       {label:"Staff a Relay with a Resonant colonist",ok:Sim.contactReady(state)}])}
+      <p><button data-resonant-help>How to create a Resonant colonist</button></p>
       <p>${cost(Sim.goal)}</p><p>${action("complete",0,"Broadcast",state.campaign.core&&Sim.contactReady(state)&&Sim.canPay(state,Sim.goal))}</p>`}</section>`:"";
   $("#detail").innerHTML=`${firstContact}${gatePanel}${state.epoch===5?concordPanel():""}`;
 }
@@ -715,6 +718,10 @@ document.addEventListener("click",event=>{
   if(!button || button.disabled) return;
   const {view,pickRoom,pickSector,pickCrew,brief,site,camera:cameraAction,tech,destination,operation,signal,deal,trader,commodity,quantity,action:name,index,value}=button.dataset;
   const previousCrisis=state.crisisReports?.at(-1);
+  const previousEpoch=state.epoch;
+  const wasFounding=Boolean(state.government.founding);
+  if(button.hasAttribute("data-resonant-help")) {showResonantHelp();return;}
+  if(button.id==="epoch-briefing") {showEpochBriefing();return;}
   if(button.dataset.crisisReport!==undefined) {
     showCrisis(state.crisisReports.find(report=>report.epoch===Number(button.dataset.crisisReport)));
     return;
@@ -839,7 +846,7 @@ document.addEventListener("click",event=>{
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
-    link.href=url;link.download="red-meridian-sol-"+state.sol+".json";link.click();
+    link.href=url;link.download="far-meridian-sol-"+state.sol+".json";link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     return;
   } else if(button.id==="import") {$("#save-file").click();return;}
@@ -847,6 +854,7 @@ document.addEventListener("click",event=>{
   render();
   const report=state.crisisReports?.at(-1);
   if(button.id!=="restart"&&report!==previousCrisis) showCrisis(report);
+  else if(state.epoch!==previousEpoch&&name==="advance" || wasFounding&&name==="found-government"&&!state.government.founding) showEpochBriefing();
 });
 
 document.addEventListener("keydown",event=>{
@@ -902,7 +910,7 @@ document.addEventListener("change",async event=>{
       if(confirm("Replace the current colony with this save?")) {
         state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("colony");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
       }
-    } catch {message="Import failed. Choose a valid Red Meridian save.";}
+    } catch {message="Import failed. Choose a valid Far Meridian save.";}
     target.value="";
     render();
   }
@@ -921,6 +929,30 @@ function showCrisis(report,remaining=0) {
   $("#crisis-dialog").showModal();
 }
 
+function showEpochBriefing() {
+  const leader=Sim.member(state,state.government.leader);
+  const portrait=portraitStyle(state.government.leader,state.seed,leader.kind);
+  $("#epoch-title").textContent=Sim.epochs[state.epoch]+" · "+Sim.eras[state.epoch].subtitle;
+  $("#epoch-content").innerHTML=`<div class="dossier-head">
+    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+    <div><p class="eyebrow">COMMAND BRIEFING · SOL ${state.sol}</p><p>${safe(leader.name)}</p></div>
+    </div><blockquote>${safe(epochAddresses[state.epoch])}</blockquote>`;
+  $("#epoch-dialog").showModal();
+}
+
+function resonantInstructions() {
+  return `<p>A Resonant colonist has learned to attune to the alien signal. They gain +2 output in Relays and Garden Domes and can operate the Relay for First Contact.</p>
+    <ol><li>Complete <b>Resonance studies</b> in Research (Resonance epoch).</li>
+      <li>In Crew, choose a colonist at <b>level 3 or higher</b>. Staffed workers earn XP when rations are met.</li>
+      <li>Select <b>Transcend</b> in their dossier. It costs ${cost(Sim.ascensionCost)}. Available Science: <b>${state.resources.science}</b>. Available Relics: <b>${state.resources.relic}</b>. Surplus research points from an active project can fund this cost.</li>
+      <li>Build a Resonance Relay in Settlements and assign the new Resonant colonist to a slot. Recover a core via Deep access and then use the First Contact panel in Research to broadcast.</li></ol>`;
+}
+
+function showResonantHelp() {
+  $("#resonant-content").innerHTML=resonantInstructions();
+  $("#resonant-dialog").showModal();
+}
+
 function showBreakthrough({tech,researcher,commissioned},remaining) {
   const author=researcher===undefined?undefined:Sim.member(state,researcher);
   const portrait=author?portraitStyle(researcher,state.seed,author.kind):null;
@@ -929,7 +961,7 @@ function showBreakthrough({tech,researcher,commissioned},remaining) {
     ${portrait?`<span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>`:""}
     <div><p class="eyebrow">${commissioned?"COMMISSION DISPATCH":"RESEARCH BREAKTHROUGH"}</p><p>${safe(author?.name??(commissioned?"Contract research team":"Directorate archive"))}</p></div>
     </div><blockquote>${safe(breakthroughQuotes[tech.id]??tech.desc)}</blockquote>
-    <p>${safe(tech.desc)}</p>${remaining?`<p class="muted">The week stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;
+    <p>${safe(tech.desc)}</p>${tech.id==="resonanceStudies"?resonantInstructions():""}${remaining?`<p class="muted">The week stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;
   $("#breakthrough-dialog").showModal();
 }
 
