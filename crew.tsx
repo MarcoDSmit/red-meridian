@@ -15,8 +15,8 @@ function Amounts({values}:{values:Record<string,number>}) {
     </span>)}</span>;
 }
 
-function Portrait({id,seed,origin}:{id:number;seed:string;origin:string}) {
-  return <span className="portrait" style={portraitStyle(id,seed,origin)} aria-hidden="true"/>;
+function Portrait({id,seed,origin,reference}:{id:number;seed:string;origin:string;reference?:string}) {
+  return <span className="portrait" style={portraitStyle(id,seed,origin,reference)} aria-hidden="true"/>;
 }
 
 function Roster({state,selected}:Props) {
@@ -29,7 +29,7 @@ function Roster({state,selected}:Props) {
         const {name,job,kind:origin}=Sim.member(state,id);
         const assigned=Sim.allRooms(state).find(room=>room?.slots.includes(id));
         return <button key={id} className="crew-card" data-pick-crew={id} aria-pressed={selected===id}>
-          <Portrait id={id} seed={state.seed} origin={origin}/>
+          <Portrait id={id} seed={state.seed} origin={origin} reference={Sim.member(state,id).portrait}/>
           <span className="crew-card-copy">
             {id===state.government.leader && <span className="eyebrow">COLONY LEADER</span>}
             <strong>{name}</strong><span>{Sim.kind(state,person)} · {job}</span>
@@ -65,7 +65,7 @@ function Arrivals({state}:Props) {
         if(!person.cost||!profile) return null;
         return <article className="card applicant" key={id}>
           <div className="dossier-head">
-            <Portrait id={id} seed={state.seed} origin={person.kind}/>
+            <Portrait id={id} seed={state.seed} origin={person.kind} reference={person.portrait}/>
             <div><h3>{person.name}</h3><p>{person.kind} · {person.job} · Level 1</p>
             <small>{person.trait} · {Sim.species[person.kind as keyof typeof Sim.species]}</small></div>
           </div>
@@ -108,7 +108,7 @@ function Dossier({state,selected}:Props) {
   const kind=Sim.kind(state,person);
   const [name,bio]=(id===0&&id!==state.government.leader?["Mara Vale",CrewStories[0][1]]:CrewStories[id])??[crewName,"Recruited through the Vesper settlement network."];
   return <>
-    <div className="dossier-head"><Portrait id={id} seed={state.seed} origin={origin}/><div>
+    <div className="dossier-head"><Portrait id={id} seed={state.seed} origin={origin} reference={Sim.member(state,id).portrait}/><div>
       <p className="eyebrow">{id===state.government.leader?"COLONY LEADER":"CREW DOSSIER"}</p><h2>{name}</h2>
       <p className="muted">{kind} · {trait} · {person.xp} XP</p>
     </div></div>

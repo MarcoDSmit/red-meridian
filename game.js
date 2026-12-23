@@ -420,14 +420,14 @@ function leaderView() {
   const recentBriefs=[...briefs].reverse().sort((a,b)=>briefingDate(b)-briefingDate(a));
   const government=state.government;
   const commander=Sim.member(state,government.leader);
-  const portrait=portraitStyle(government.leader,state.seed,commander.kind);
+  const portrait=portraitStyle(government.leader,state.seed,commander.kind,commander.portrait);
   const selected=briefs.find(brief=>brief.id===selectedBrief)??recentBriefs.find(brief=>state.leader[brief.id]===undefined)??recentBriefs[0];
   const event=government.events.find(event=>selected.id==="command-"+event.sol);
   const speaker=event?Sim.member(state,event.leader).name:
     selected.id.startsWith("month-")?"Monthly command report":"Mara Vale · Founder’s journal";
   const distress=100-government.happiness;
   const cooldown=government.lastRelief>0?Math.max(0,government.lastRelief+28-state.sol):0;
-  $("#view").innerHTML=`<div class="pane"><div class="dossier-head"><span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+  $("#view").innerHTML=`<div class="pane"><div class="dossier-head"><span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>
     <div><p class="eyebrow">VESPER COMMAND</p><h2>Commander ${safe(commander.name)}</h2><p class="muted">Command level ${1+Sim.commandPerks(state).length} · Month ${Math.floor((state.sol-1)/28)+1} · Sol ${state.sol}</p></div></div>
     <div class="dialogue"><p class="eyebrow">${safe(speaker)}</p><h3>${safe(selected.title)}</h3><blockquote>${safe(selected.line)}</blockquote>
     ${state.leader[selected.id]===undefined?`<div class="dialogue-options">${selected.options.map((option,i)=>
@@ -1022,10 +1022,10 @@ document.addEventListener("change",async event=>{
 function showCrisis(report,remaining=0) {
   const crisis=crises[report.epoch];
   const leader=Sim.member(state,report.leader);
-  const portrait=portraitStyle(report.leader,state.seed,leader.kind);
+  const portrait=portraitStyle(report.leader,state.seed,leader.kind,leader.portrait);
   $("#crisis-title").textContent=crisis.name;
   $("#crisis-content").innerHTML=`<div class="dossier-head">
-    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>
     <div><p class="eyebrow">COMMAND RECORD · SOL ${report.sol}</p><p>${safe(leader.name)}</p></div>
     </div><blockquote>${safe(crisis.account)}</blockquote>
     ${remaining?`<p class="muted">The week paused with ${remaining} sols left unplayed.</p>`:""}`;
@@ -1034,10 +1034,10 @@ function showCrisis(report,remaining=0) {
 
 function showEpochBriefing() {
   const leader=Sim.member(state,state.government.leader);
-  const portrait=portraitStyle(state.government.leader,state.seed,leader.kind);
+  const portrait=portraitStyle(state.government.leader,state.seed,leader.kind,leader.portrait);
   $("#epoch-title").textContent=Sim.epochs[state.epoch]+" · "+Sim.eras[state.epoch].subtitle;
   $("#epoch-content").innerHTML=`<div class="dossier-head">
-    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>
+    <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>
     <div><p class="eyebrow">COMMAND BRIEFING · SOL ${state.sol}</p><p>${safe(leader.name)}</p></div>
     </div><blockquote>${safe(epochAddresses[state.epoch])}</blockquote>`;
   $("#epoch-dialog").showModal();
@@ -1058,10 +1058,10 @@ function showResonantHelp() {
 
 function showBreakthrough({tech,researcher,commissioned},remaining) {
   const author=researcher===undefined?undefined:Sim.member(state,researcher);
-  const portrait=author?portraitStyle(researcher,state.seed,author.kind):null;
+  const portrait=author?portraitStyle(researcher,state.seed,author.kind,author.portrait):null;
   $("#breakthrough-title").textContent=tech.name;
   $("#breakthrough-content").innerHTML=`<div class="dossier-head">
-    ${portrait?`<span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition}"></span>`:""}
+    ${portrait?`<span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>`:""}
     <div><p class="eyebrow">${commissioned?"COMMISSION DISPATCH":"RESEARCH BREAKTHROUGH"}</p><p>${safe(author?.name??(commissioned?"Contract research team":"Directorate archive"))}</p></div>
     </div><blockquote>${safe(breakthroughQuotes[tech.id]??tech.desc)}</blockquote>
     <p>${safe(tech.desc)}</p>${tech.id==="resonanceStudies"?resonantInstructions():""}${remaining?`<p class="muted">The week stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;

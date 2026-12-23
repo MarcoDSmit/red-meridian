@@ -2,6 +2,7 @@ import {governments, policies, convictionKeys, type Convictions, type Government
 import {freightTerms,spurCost,worldview,railPath,type Freight} from "./freight.ts";
 import {electionInterval, reliefCost, foundingGovernment, marketWindow, marketPeriod, marketLot, marketLimit, traders, visitors, quote, type Government, type Market} from "./civil.ts";
 import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks, seededRandom} from "./world.ts";
+import {newRecruitPortrait, validRecruitPortrait} from "./portraits.ts";
 
 import {epochs as eras, technologies, gates, destinations, orbitalSiteBase, charters, campaignBriefs, type Stocks, type Technology} from "./campaign.ts";
 
@@ -23,7 +24,7 @@ const modules: Record<string,{name:string; desc:string; cost:Stocks; slot:string
 
 type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:string; output?:string; base?:number; input?:Stocks; epoch?:number; tech?:string; orbit?:"only"|"never"};
 type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks; buildDue?:number; upgradeDue?:number};
-type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number};
+type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number; portrait?:string};
 type Person = {id:number; xp:number; ascended:boolean};
 type CrisisReport = {epoch:number; sol:number; leader:number};
 type Assignment = {slot:number; id:number|null};
@@ -411,7 +412,8 @@ export const Sim = (() => {
     const candidate=(preferences?:RecruitmentRequest)=>{
       const next=arrival(state.seed,refresh.nextId++,state.epoch,preferences?.kind);
       const cost:Stocks=next.kind==="Synth"?{power:8,ore:4}:{food:6,ore:3};
-      return {...next,job:preferences?.job??next.job,cost};
+      const portrait=newRecruitPortrait(next.id,state.seed,next.kind);
+      return {...next,job:preferences?.job??next.job,cost,...(portrait?{portrait}:{})};
     };
     if(refresh.cycle<0||state.sol>=refresh.cycle+interval) {
       refresh.cycle=state.sol;
@@ -1253,7 +1255,8 @@ export const Sim = (() => {
     const selection=(values:unknown[],allowed:string[])=>values.every(value=>typeof value==="string"&&allowed.includes(value));
     const validPerson=(person:Settler)=>person && typeof person.name==="string"&&person.name.length<=70 &&
       selection([person.kind],["Human","Cyborg","Synth","Vesperan"]) && selection([person.job],classes) &&
-      selection([person.trait],["Deliberate","Precise","Resourceful","Curious"]);
+      selection([person.trait],["Deliberate","Precise","Resourceful","Curious"]) &&
+      (person.portrait===undefined||typeof person.portrait==="string"&&validRecruitPortrait(person.portrait,person.kind));
     if(!state.generated || !state.leader || !state.loadouts || typeof state.firstReturn!=="boolean" ||
       !Object.values(state.generated).every(validPerson) ||
       !Object.values(state.leader).every(choice=>choice===0||choice===1) ||
