@@ -538,8 +538,13 @@ function crewView() {
   renderCrew($("#view"),$("#detail"),{state,selected:selectedCrew});
 }
 
+function arrivalsView() {
+  renderCrew($("#view"),$("#detail"),{state,selected:selectedCrew},true);
+}
+
 function setView(view) {
-  if(currentView==="crew" && view!=="crew") leaveCrew();
+  const crewViews=["crew","arrivals"];
+  if(crewViews.includes(currentView)&&!crewViews.includes(view)) leaveCrew();
   currentView=view;
 }
 
@@ -700,7 +705,7 @@ function render() {
     <small class="${shortages.includes(id)||delta<0?"bad":delta>0?"good":""}">${shortages.includes(id)?"Shortage":(delta>0?"+":"")+delta+" / sol"}</small></div>`;
   }).join("")+`<button class="stock morale-chip" data-view="leader"><span>Happiness</span><strong>${state.government.happiness}%</strong>
     <small>${100-state.government.happiness}% distress</small></button>`;
-  ({colony,map:planet,crew:crewView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  ({colony,map:planet,crew:crewView,arrivals:arrivalsView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
   for(const panel of commandPanels) {
     const restored=$(`[data-command-panel="${panel}"]`);
     if(restored) restored.open=true;

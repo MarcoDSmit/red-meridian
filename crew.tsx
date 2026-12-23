@@ -38,7 +38,14 @@ function Roster({state,selected}:Props) {
         </button>;
       })}
     </div>
-    <h2 className="arrivals-title">Arrivals</h2>
+  </div>;
+}
+
+function Arrivals({state}:Props) {
+  const capacity=Sim.capacity(state);
+  return <div className="pane">
+    <h2>Arrivals</h2>
+    <p className="muted">{state.crew.length} / {capacity} berths occupied</p>
     {state.tech.includes("comms") && <section className="campaign-objective">
       <h3>Recruitment transmission</h3>
       {state.recruitment.request?<p>Seeking {state.recruitment.request.kind||"any species"} · {state.recruitment.request.job}. Reply due sol {state.recruitment.request.due}.</p>:
@@ -54,17 +61,44 @@ function Roster({state,selected}:Props) {
       {!state.recruitment.offers.length && <p>The current candidates have joined. More will arrive in the next cycle.</p>}
       {state.recruitment.offers.map(person=>{
         const {id}=person;
-        if(!person.cost) return null;
-        return <article className="card arrival" key={id}>
-          <Portrait id={id} seed={state.seed} origin={person.kind}/>
-          <div><h3>{person.name}</h3><p>{person.kind} · {person.job}</p>
-          <small>{person.trait} · {Sim.species[person.kind as keyof typeof Sim.species]}</small>
-          <p><small>{person.priorityUntil!==undefined?"Requested arrival · ":""}{<Amounts values={person.cost}/>}</small></p>
-          <button data-action="recruit" data-index={id} disabled={state.crew.length>=capacity || !Sim.canPay(state,person.cost)}>Recruit</button></div>
+        const profile=Sim.applicantProfile(state,id);
+        if(!person.cost||!profile) return null;
+        return <article className="card applicant" key={id}>
+          <div className="dossier-head">
+            <Portrait id={id} seed={state.seed} origin={person.kind}/>
+            <div><h3>{person.name}</h3><p>{person.kind} · {person.job} · Level 1</p>
+            <small>{person.trait} · {Sim.species[person.kind as keyof typeof Sim.species]}</small></div>
+          </div>
+          <dl className="applicant-stats">{Object.entries(profile.aptitudes).map(([skill,value])=>
+            <div key={skill}><dt>{skill}</dt><dd>{value}</dd></div>)}</dl>
+          <p className="muted"><b>Ideology</b> · {Object.values(profile.worldview).join(" / ")}</p>
+          <dl className="applicant-convictions">{Object.entries(profile.convictions).map(([belief,value])=>
+            <div key={belief}><dt>{belief}</dt><dd>{value}/4</dd></div>)}</dl>
+          <div className="applicant-synergy">
+            <strong>Overall synergy {profile.synergy}%</strong>
+            <meter min={0} max={100} value={profile.synergy} aria-label="Overall synergy"/>
+            <small>Crew fit {profile.crew}% · Regime fit {profile.regime}%</small>
+          </div>
+          <p className="muted">{profile.vacancies?profile.vacancies+" matching vacant work slot"+(profile.vacancies===1?"":"s"):"No matching vacant work slots"}</p>
+          <p><small>{person.priorityUntil!==undefined?"Requested arrival · ":""}<Amounts values={person.cost}/></small></p>
+          <button data-action="recruit" data-index={id} disabled={state.crew.length>=capacity || !Sim.canPay(state,person.cost)}>Recruit</button>
         </article>;
       })}
     </div>
   </div>;
+}
+
+function RecruitmentOverview({state}:Props) {
+  const policy=state.government.policy;
+  return <section>
+    <h2>Recruitment assessment</h2>
+    <p>Current regime · <b>{Sim.governments[Sim.governmentForm(state)].name}</b></p>
+    <p>Active policy · {policy?Sim.policies[policy].name:"None"}</p>
+    <p><b>Crew fit</b> measures how closely the applicant's four convictions align with each current crew member.</p>
+    <p><b>Regime fit</b> compares their preference for representation with the current government and, when enacted, their support for its policy priority.</p>
+    <p><b>Overall synergy</b> averages the two percentages. Aptitudes and vacant job slots help judge their operational value separately.</p>
+    <p>These are estimates of political compatibility and reflect the current roster and policies.</p>
+  </section>;
 }
 
 function Dossier({state,selected}:Props) {
@@ -91,12 +125,12 @@ function Dossier({state,selected}:Props) {
 }
 
 let roster:Root|undefined, dossier:Root|undefined;
-export function renderCrew(view:HTMLElement, detail:HTMLElement, props:Props) {
+export function renderCrew(view:HTMLElement, detail:HTMLElement, props:Props, arrivals=false) {
   roster??=createRoot(view);
   dossier??=createRoot(detail);
   flushSync(()=>{
-    roster?.render(<Roster {...props}/>);
-    dossier?.render(<Dossier {...props}/>);
+    roster?.render(arrivals?<Arrivals {...props}/>:<Roster {...props}/>);
+    dossier?.render(arrivals?<RecruitmentOverview {...props}/>:<Dossier {...props}/>);
   });
 }
 export function leaveCrew() {

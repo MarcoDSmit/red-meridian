@@ -158,8 +158,8 @@ export const Sim = (() => {
     return Object.fromEntries(Object.entries(rooms[room.type].input??{}).map(([id,value])=>
       [id,value+room.level-1]));
   }
-  function aptitudes(state:Colony,id:number) {
-    const {name,job,kind}=member(state,id);
+  function aptitudes(state:Colony,id:number,profile=member(state,id)) {
+    const {name,job,kind}=profile;
     const trained=state.projects?.trained[id];
     const rand=seededRandom(state.seed+"/aptitude/"+id+"/"+name);
     return {
@@ -542,13 +542,29 @@ export const Sim = (() => {
   const crewWorldview=(state:Colony,id:number)=>worldview(state.seed,id,member(state,id).job);
   const freightOpen=(state:Colony)=>state.epoch>=1&&state.tech.includes("tradeRoutes")&&state.tech.includes("craftGoods");
   const governmentForm=(state:Colony)=>state.government.form??"council";
-  function convictions(state:Colony,id:number):Convictions {
-    const job=member(state,id).job;
+  function convictions(state:Colony,id:number,profile=member(state,id)):Convictions {
+    const job=profile.job;
     const random=seededRandom(state.seed+"/convictions/"+id);
     const values=convictionKeys.map(key=>Math.min(4,Math.floor(random()*4)+Number(
       key==="Representation"?job==="Empath":key==="Security"?["Miner","Grower"].includes(job):
       key==="Discovery"?["Analyst","Engineer","Scout"].includes(job):job==="Grower")));
     return Object.fromEntries(convictionKeys.map((key,i)=>[key,values[i]])) as Convictions;
+  }
+  function applicantProfile(state:Colony,id:number) {
+    const applicant=state.recruitment.offers.find(offer=>offer.id===id);
+    if(!applicant) return;
+    const beliefs=convictions(state,id,applicant);
+    const crewDistance=state.crew.reduce((sum,person)=>{
+      const peer=convictions(state,person.id);
+      return sum+convictionKeys.reduce((distance,key)=>distance+Math.abs(beliefs[key]-peer[key]),0);
+    },0);
+    const crew=Math.round(100*(1-crewDistance/(Math.max(1,state.crew.length)*convictionKeys.length*4)));
+    const representation=100-25*Math.abs(beliefs.Representation-governments[governmentForm(state)].representation);
+    const policy=state.government.policy;
+    const regime=policy?Math.round((representation+beliefs[policies[policy].priority]*25)/2):representation;
+    const vacancies=allRooms(state).reduce((sum,room)=>sum+(room?room.slots.filter((worker,slot)=>worker===null&&jobsFor(room)[slot]===applicant.job).length:0),0);
+    return {aptitudes:aptitudes(state,id,applicant),convictions:beliefs,worldview:worldview(state.seed,id,applicant.job),
+      crew,regime,synergy:Math.round((crew+regime)/2),vacancies};
   }
   function convictionSummary(state:Colony):Convictions {
     return Object.fromEntries(convictionKeys.map(key=>[key,Math.round(state.crew.reduce((sum,person)=>
@@ -1386,7 +1402,7 @@ export const Sim = (() => {
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
     fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,assignmentBonus,staffingOpportunity,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,expeditionSpecialist,expeditionPerks,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
-    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,recruitmentOfferLimit,commandUpgrades,commandPerks,reliefCost,moraleDrivers,moraleTarget,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
+    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,recruitmentOfferLimit,applicantProfile,commandUpgrades,commandPerks,reliefCost,moraleDrivers,moraleTarget,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
 })();
 
 
