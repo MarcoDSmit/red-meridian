@@ -281,3 +281,42 @@ footer span{margin-right:auto}
   .session-settings{text-align:left}
   .session-settings .actions{justify-content:flex-start}
 }
+
+/* Resource-first exchange and fleet schematic */
+.market-goods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px;margin-top:12px}
+.market-commodity{background:#1b2226;border:1px solid var(--line);border-radius:6px;padding:12px}
+.market-commodity header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
+.market-sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.market-side{display:grid;align-content:start;gap:5px;border:1px solid #49565d;padding:7px;border-radius:4px;min-width:0}
+.market-side h4{margin:0;color:var(--amber)}
+.market-side label,.market-order label{display:grid;gap:4px;color:var(--muted);font-size:12px}
+.market-side select,.market-side input,.market-order input{min-width:0;width:100%;font:inherit;background:#262e33;color:var(--ink);border:1px solid #49565d;border-radius:4px;padding:5px}
+.market-order{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.market-order button{grid-column:1/-1}
+.standing-sale{margin-top:10px;font-size:13px}
+.operations-site{margin:12px 0}
+.operations-list{display:grid;gap:0;margin:8px 0}
+.operations-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center;border-top:1px solid var(--line);padding:8px 0}
+.operations-row small{display:block}
+.construction-list{display:grid;gap:6px;margin-top:10px}
+.construction-list .card{padding:9px}
+.construction-list .room-preview{display:none}
+.vehicle-modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px;margin-top:14px}
+.vehicle-summary{margin:12px 0}
+.vehicle-summary meter{width:100%;max-width:320px}
+.rover-workshop{position:relative;min-height:230px;border:1px solid #8a644c;border-radius:6px;overflow:hidden;background:radial-gradient(ellipse at 50% 25%,#644632,#24282b 75%);display:grid;place-items:center}
+.rover-workshop::before{content:"";position:absolute;inset:50% 0 0;background:repeating-linear-gradient(90deg,transparent 0 40px,#654b3a50 41px 43px),repeating-linear-gradient(0deg,#23272b 0 20px,#49423d 21px 23px);transform:perspective(220px) rotateX(28deg);transform-origin:top}
+.rover-model{position:relative;width:min(78%,320px);height:150px;filter:drop-shadow(12px 15px 9px #0f1215cc)}
+.rover-wheel{position:absolute;width:25%;aspect-ratio:1;border:8px solid #121719;border-radius:50%;background:radial-gradient(circle,#b2b1a4 0 12%,#45505a 13% 35%,#83837a 36% 44%,#24282c 45%);bottom:3%;z-index:3;box-shadow:inset 0 0 0 4px #404346}
+.rover-wheel.front{right:6%}.rover-wheel.rear{left:10%}
+.rover-hull{position:absolute;left:8%;top:43%;width:84%;height:39%;background:linear-gradient(165deg,#d9af75 0 12%,#a56f3c 13% 55%,#5a5149 56% 100%);border:2px solid #e0b581;border-radius:8px 20px 10px 8px;transform:skewY(-7deg);z-index:2}
+.rover-cab{position:absolute;right:13%;top:14%;width:43%;height:39%;background:linear-gradient(115deg,#957d62 0 15%,#7dc1c7 16% 53%,#263d4c 54% 76%,#6b5140 77%);border:6px solid #b68b65;border-radius:7px 22px 4px 3px;transform:skewY(-7deg);z-index:2}
+.rover-instrument{position:absolute;left:19%;top:22%;width:27%;height:35%;border:5px solid #896d51;background:repeating-linear-gradient(0deg,#4c5558 0 6px,#aead97 7px 9px);display:none;z-index:2}
+.fitted-sonar .rover-instrument{display:block;border-radius:50% 50% 10px 10px;transform:rotate(-18deg);background:#78a3aa}
+.fitted-drill .rover-instrument{display:block;transform:rotate(-45deg);background:repeating-linear-gradient(45deg,#393d42 0 7px,#d2b88a 8px 13px)}
+.fitted-tracks .rover-wheel{border-radius:40%;border:10px dashed #6b706d;aspect-ratio:1.55}
+.rover-drone{position:absolute;left:26%;top:0;width:21%;height:14%;background:#687980;border:2px solid #b3b7ab;display:none;border-radius:40%;z-index:3}
+.fitted-drone .rover-drone{display:block}
+.rover-label{position:absolute;top:10px;left:12px;color:#e8bc89;font:12px ui-monospace,monospace}
+@media(max-width:440px){.market-sides{grid-template-columns:1fr}.operations-row{grid-template-columns:minmax(0,1fr) auto}.operations-row>span:nth-child(2){grid-column:1;grid-row:2}.operations-row button{grid-column:2;grid-row:1/3}}
+#turn-report{margin:8px clamp(14px,3vw,42px);padding:8px 12px;border:1px solid #8a644c;background:#2c231e;color:#ffe0bd;border-radius:4px}

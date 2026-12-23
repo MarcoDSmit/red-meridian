@@ -2,7 +2,7 @@ import {governments, policies, convictionKeys, type Convictions, type Government
 import {freightTerms,spurCost,worldview,railPath,type Freight} from "./freight.ts";
 import {electionInterval, reliefCost, foundingGovernment, marketWindow, marketPeriod, marketLot, marketLimit, traders, visitors, quote, type Government, type Market} from "./civil.ts";
 import {arrival, leaderEvents, monthlyReports, surface, adjacent, homeSector, localCount, landmarks, seededRandom} from "./world.ts";
-import {newRecruitPortrait, validRecruitPortrait} from "./portraits.ts";
+import {newRecruitPortrait, validRecruitPortrait, inheritedPortrait, portraitAppearance, type Appearance} from "./portraits.ts";
 
 import {epochs as eras, technologies, gates, destinations, orbitalSiteBase, charters, campaignBriefs, type Stocks, type Technology} from "./campaign.ts";
 
@@ -24,8 +24,11 @@ const modules: Record<string,{name:string; desc:string; cost:Stocks; slot:string
 
 type RoomSpec = {name:string; cost:Stocks; jobs:string[]; beds?:number; desc?:string; output?:string; base?:number; input?:Stocks; epoch?:number; tech?:string; orbit?:"only"|"never"};
 type Room = {type:string; level:number; slots:(number|null)[]; invested?:Stocks; buildDue?:number; upgradeDue?:number};
-type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number; portrait?:string};
-type Person = {id:number; xp:number; ascended:boolean};
+type Settler = {name:string; kind:string; job:string; trait:string; cost?:Stocks; epoch?:number; portrait?:string; parents?:[number,number]; appearance?:Appearance; inherited?:Record<string,number>};
+type Person = {id:number; xp:number; ascended:boolean; joined?:number};
+type FamilyRequest={parents:[number,number];sol:number;goal?:Aptitude};
+type GrowthCycle={parents:[number,number];due:number;goal?:Aptitude};
+type TradeOrder={resource:string;reserve:number;quantity:number;last:number};
 type CrisisReport = {epoch:number; sol:number; leader:number};
 type Assignment = {slot:number; id:number|null};
 type RecruitmentRequest={job:string; kind:string; due:number};
@@ -33,7 +36,7 @@ const districts={
   industrial:{name:"Industrial district",epoch:1,tiles:12,terrain:"ridge",count:3,cost:{ore:80,alloy:45,power:25},
     buildings:["mine","forge","refinery","roverWorks","synthforge","shipWorks","solar","inductionForge","fluxArray","recoveryForge"]},
   civic:{name:"Civic district",epoch:1,tiles:10,terrain:"ice",count:2,cost:{food:55,alloy:35,coin:60},
-    buildings:["hab","farm","dome","tavern","tradepost","embassy"]},
+    buildings:["hab","farm","dome","tavern","tradepost","embassy","chapterhouse"]},
   research:{name:"Research district",epoch:2,tiles:18,terrain:"ruin",count:2,cost:{alloy:60,power:45,coin:120},
     buildings:["lab","relay","fluxLab","archive","academy","archiveGrid"]}
 };
@@ -47,7 +50,8 @@ type Projects={
   expedition?:{ready:number;success:boolean}; attempts:number; recovered:boolean; relief?:{running:boolean; streak:number; record:number};
 };
 const blankProjects=():Projects=>({progress:{},trained:{},attempts:0,recovered:false});
-export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; projects?:Projects; freight?:Freight; turnLength?:1|7; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>; crisisReports?:CrisisReport[]; crisisBaseline?:number;
+export type Colony = {version:number; sol:number; epoch:number; difficulty:Difficulty; aidReceived:boolean; government:Government; market:Market; siteNames?:Record<number,string>; districtPlans?:Record<number,District[]>; projects?:Projects; freight?:Freight; turnLength?:1|7|28|336; resources:Stocks; campaign:Campaign; rooms:(Room|null)[]; sites:Record<number,(Room|null)[]>; crisisReports?:CrisisReport[]; crisisBaseline?:number;
+  wear?:Record<number,number>;tradeOrders?:TradeOrder[];familyRequests?:FamilyRequest[];growth?:GrowthCycle;chapterGoal?:Aptitude;chapterVoteYear?:number;retired?:Record<number,number>;
   seed:string; recruitment:{cycle:number;nextId:number; offers:(Settler & {id:number; priorityUntil?:number})[];request?:RecruitmentRequest}; generated:Record<number,Settler>; missions:Mission[]; loadouts:Loadout; leader:Record<string,number>; firstReturn:boolean; crew:Person[]; sectors:number[]; tech:string[]; complete:boolean; conversations:Record<number,number>; log:{sol:number;text:string}[]};
 "use strict";
 
@@ -73,6 +77,7 @@ export const Sim = (() => {
     hangar: {name:"Transport Hangar", cost:{ore:12,alloy:4}, jobs:[], desc:"Houses one rover per level. Fit modules from the hangar panel."},
     dome: {name:"Garden Dome", cost:{alloy:8,ore:6}, jobs:["Grower","Empath"], output:"food", base:5, input:{ice:1,power:2}, beds:2, epoch:1},
     academy:{name:"Specialist Academy",cost:{alloy:24,science:20,power:20},jobs:["Analyst"],desc:"Trains one specialist at a time.",epoch:3},
+    chapterhouse:{name:"Lineage Chapterhouse",cost:{alloy:28,ore:20,power:20},jobs:["Analyst","Empath"],desc:"Hosts voluntary family formation and growth tanks.",epoch:4,tech:"chapterhouse"},
     inductionForge:{name:"Induction Forge",cost:{alloy:24,ore:28,power:20},jobs:["Engineer","Miner"],output:"alloy",base:9,input:{ore:5,power:4},epoch:3,tech:"fabrication"},
     fluxArray:{name:"Flux Array",cost:{alloy:32,flux:12},jobs:["Engineer","Analyst"],output:"power",base:15,input:{flux:1},epoch:4,tech:"fluxPhysics"},
     archiveGrid:{name:"Distributed Archive",cost:{alloy:48,flux:16,coin:180},jobs:["Analyst","Empath"],output:"science",base:29,input:{flux:3,power:6},epoch:5,tech:"archive"},
@@ -114,7 +119,7 @@ export const Sim = (() => {
     const state: Colony = {
       version:1, seed, turnLength:1, projects:blankProjects(), government:foundingGovernment(1), market:{period:0,used:{}}, difficulty:"standard", aidReceived:false, campaign:newCampaign(), recruitment:{cycle:-1,nextId:9,offers:[]}, generated:{}, missions:[], loadouts:{}, leader:{}, firstReturn:false, sol:1, epoch:0, resources:{ore:8,ice:14,food:12,power:12,science:0,alloy:14,relic:0,fuel:0,flux:0,coin:0,spice:0,roverKit:0,shipKit:0},
       sites:{}, rooms:[newRoom("hab"),newRoom("solar",1),newRoom("farm",2),null,newRoom("mine",0),newRoom("lab",3),...Array(6).fill(null)],
-      crew:settlers.slice(0,4).map((_,id)=>({id,xp:0,ascended:false})),
+      crew:settlers.slice(0,4).map((_,id)=>({id,xp:0,ascended:false,joined:1})),
       sectors:surface(seed).map((_,id)=>id===12 ? 2 : 0), tech:[], complete:false, conversations:{},
       log:[{sol:1,text:"Vesper Colony has landed. Explore the sector east of Vesper, then survey its ice reserves and send a development team."}]
     };
@@ -163,11 +168,13 @@ export const Sim = (() => {
     const {name,job,kind}=profile;
     const trained=state.projects?.trained[id];
     const rand=seededRandom(state.seed+"/aptitude/"+id+"/"+name);
-    return {
+    const scores={
       Analysis: 8+Math.floor(rand()*5)+Number(["Analyst","Engineer"].includes(job))*3+Number(kind==="Synth")*2+(trained?.Analysis??0),
       Dexterity: 8+Math.floor(rand()*5)+Number(["Scout","Miner","Grower"].includes(job))*3+Number(kind==="Cyborg")*2+(trained?.Dexterity??0),
       Rapport: 8+Math.floor(rand()*5)+Number(job==="Empath")*3+Number(kind==="Vesperan")*2+(trained?.Rapport??0)
     };
+    if(profile.inherited) for(const key of ["Analysis","Dexterity","Rapport"] as const) scores[key]=profile.inherited[key]+(trained?.[key]??0);
+    return scores;
   }
   function aptitudeBonus(state:Colony,id:number,job:string) {
     const score=aptitudes(state,id);
@@ -321,6 +328,7 @@ export const Sim = (() => {
       }
     }
     processFreight(state,usage);
+    processTradeOrders(state,usage);
     resolveMissions(state);
     resolveFlights(state);
     if(!goalAtStart) state.resources.science=scienceBefore;
@@ -343,6 +351,7 @@ export const Sim = (() => {
     if(discovery&&!forecast) onBreakthrough?.({...discovery,researcher:discovery.commissioned?undefined:researcher});
     if(forecast) return shortage;
     govern(state,shortage,tavern);
+    processLifeCycles(state);
     recordCrisis(state,receivedIce);
     refreshOffers(state);
     if(shortage.length) note(state,"Rationing "+shortage.map(key=>resources[key]).join(" and ")+". The crew earns no experience this sol.");
@@ -433,6 +442,8 @@ export const Sim = (() => {
       Array.from({length:room.level},(_,slot)=>bay*3+slot):[]);
   }
   const inUse = (state:Colony,id:number) => state.missions.some(mission=>mission.fleet.includes(id));
+  const roverWear=(state:Colony,id:number)=>state.wear?.[id]??0;
+  const serviceCost=(state:Colony,id:number):Stocks=>({ore:Math.ceil(roverWear(state,id)/20),power:2});
   const ruinsSurveyed=(state:Colony)=>surface(state.seed).some((type,id)=>type==="ruin"&&[1,2].includes(state.sectors[id]));
   const canCore=(state:Colony,target:number)=>!state.campaign.core && state.tech.includes("deepAccess") &&
     [1,2].includes(state.sectors[target]) && surface(state.seed)[target]==="ruin" && !state.missions.some(mission=>mission.goal==="core");
@@ -462,7 +473,7 @@ export const Sim = (() => {
       new Set(crew).size!==crew.length || new Set(rovers).size!==rovers.length ||
       crew.length<1 || crew.length>2+rovers.length*2 || rovers.length>crew.length ||
       crew.some(id=>!state.crew.some(person=>person.id===id)||away(state,id)) ||
-      rovers.some(id=>!fleet(state).includes(id)||inUse(state,id))) return;
+      rovers.some(id=>!fleet(state).includes(id)||inUse(state,id)||roverWear(state,id)>=100)) return;
     const jobs=crew.map(id=>member(state,id).job);
     const fittings=new Set(rovers.flatMap(id=>state.loadouts[id]??[]));
     const route=routeTo(state,target,fittings.has("tracks"),deep);
@@ -497,6 +508,10 @@ export const Sim = (() => {
   }
   function resolveMissions(state:Colony) {
     for(const mission of state.missions.filter(item=>item.arrives<=state.sol)) {
+      for(const id of mission.fleet) {
+        const wear=state.wear??={};
+        wear[id]=Math.min(100,roverWear(state,id)+Math.max(10,Math.min(40,(mission.route?.length??2)*5)));
+      }
       const terrainType=surface(state.seed)[mission.target];
       const sector=mission.target+1;
       if(mission.goal==="core") {
@@ -532,6 +547,7 @@ export const Sim = (() => {
       {label:"Crowded housing",delta:state.epoch>=1&&state.crew.length>=capacity(state)?-10:0},
       {label:"Idle specialists",delta:-Math.min(15,idleWorkers(state).length*3)},
       {label:"Garden Dome in operation",delta:staffedType(state,"dome")?10:0},
+      {label:"Phage therapeutics",delta:state.tech.includes("phageTherapy")?5:0},
       {label:"Tavern serving meals",delta:tavern?15:0},
       {label:"Public reserves policy",delta:state.government.policy==="reserves"&&state.resources.food>=need.food*3&&state.resources.ice>=6?5:0},
       {label:"Civic policy",delta:state.government.policy==="civic"&&tavern?5:0},
@@ -550,6 +566,10 @@ export const Sim = (() => {
     const values=convictionKeys.map(key=>Math.min(4,Math.floor(random()*4)+Number(
       key==="Representation"?job==="Empath":key==="Security"?["Miner","Grower"].includes(job):
       key==="Discovery"?["Analyst","Engineer","Scout"].includes(job):job==="Grower")));
+    if(profile.parents) {
+      const family=profile.parents.map(parent=>convictions(state,parent));
+      for(const [index,key] of convictionKeys.entries()) values[index]=Math.round(values[index]*.75+(family[0][key]+family[1][key])*.125);
+    }
     return Object.fromEntries(convictionKeys.map((key,i)=>[key,values[i]])) as Convictions;
   }
   function applicantProfile(state:Colony,id:number) {
@@ -675,7 +695,7 @@ export const Sim = (() => {
     return {price,key,remaining:marketLimit-used};
   }
   function trade(state:Colony,trader:number,resource:string,side:"buy"|"sell",amount:number) {
-    if((side!=="buy"&&side!=="sell")||!tradeOpen(state)||!Number.isInteger(amount)||amount<1||amount>marketLot) return false;
+    if((side!=="buy"&&side!=="sell")||!tradeOpen(state)||!Number.isInteger(amount)||amount<1||amount>marketLimit) return false;
     const offer=tradeQuote(state,trader,resource,side);
     if(!offer||offer.remaining<amount) return false;
     const volume=offer.price*amount;
@@ -688,6 +708,37 @@ export const Sim = (() => {
     state.market.used[offer.key]=(state.market.used[offer.key]??0)+amount;
     note(state,(side==="buy"?"Bought ":"Sold ")+amount+" "+resources[resource]+" for "+volume+" Coin · "+traders[trader].name+".");
     return true;
+  }
+  function bestTrade(state:Colony,resource:string,side:"buy"|"sell") {
+    return visitors(state.sol).flatMap(trader=>{
+      const offer=tradeQuote(state,trader,resource,side);
+      return offer&&offer.remaining>0?[{trader,...offer}]:[];
+    }).sort((a,b)=>side==="buy"?a.price-b.price:b.price-a.price)[0];
+  }
+  function setTradeOrder(state:Colony,resource:string,reserve:number,quantity:number) {
+    if(!state.tech.includes("tradeRoutes")||!traders.some(trader=>trader.buys.includes(resource))||
+      !Number.isSafeInteger(reserve)||reserve<0||!Number.isInteger(quantity)||quantity<1||quantity>marketLimit) return false;
+    const orders=state.tradeOrders??=[];
+    const old=orders.find(order=>order.resource===resource);
+    if(old) Object.assign(old,{reserve,quantity});
+    else orders.push({resource,reserve,quantity,last:-1});
+    return true;
+  }
+  function processTradeOrders(state:Colony,usage?:Stocks) {
+    if(!tradeOpen(state)) return;
+    const window=marketWindow(state.sol);
+    for(const order of state.tradeOrders??[]) {
+      if(order.last===window) continue;
+      const offer=bestTrade(state,order.resource,"sell");
+      if(!offer) continue;
+      const needs:Stocks=upkeep(state);
+      const reserve=Math.max(order.reserve,(needs[order.resource]??0)*7);
+      const quantity=Math.min(order.quantity,offer.remaining,Math.max(0,state.resources[order.resource]-reserve));
+      if(quantity&&trade(state,offer.trader,order.resource,"sell",quantity)) {
+        order.last=window;
+        if(usage) usage[order.resource]=(usage[order.resource]??0)+quantity;
+      }
+    }
   }
   function dialogue(state:Colony) {
     const available=leaderEvents.filter(({id})=>id==="landing" ||
@@ -725,6 +776,90 @@ export const Sim = (() => {
   }
   const staffed=(state:Colony,room:Room,excluded:number[]=[])=>room.slots.some(id=>id!==null&&!away(state,id)&&!excluded.includes(id));
   const staffedType=(state:Colony,type:string)=>allRooms(state).some(room=>room?.type===type&&staffed(state,room));
+  const serviceAge=(state:Colony,person:Person)=>Math.max(0,state.sol-(person.joined??(person.id<4?1:state.sol)));
+  const familyPreference=(state:Colony,id:number)=>["Wants family","Open to family","Prefers no family"][Math.floor(seededRandom(state.seed+"/family-preference/"+id)()*3)];
+  const chapterOpen=(state:Colony)=>state.tech.includes("chapterhouse")&&staffedType(state,"chapterhouse");
+  const familyCost=(goal?:Aptitude):Stocks=>({food:24,ice:14,power:28,...(goal?{alloy:8}:{})});
+  const appearance=(state:Colony,id:number):Appearance=>{
+    const person=member(state,id);
+    return person.appearance??portraitAppearance(id,state.seed,person.kind,person.portrait);
+  };
+  function ancestors(state:Colony,id:number):Set<number> {
+    const result=new Set<number>([id]);
+    for(const parent of member(state,id)?.parents??[]) {
+      for(const ancestor of ancestors(state,parent)) result.add(ancestor);
+    }
+    return result;
+  }
+  function canPair(state:Colony,a:Person,b:Person) {
+    const origins=[member(state,a.id).kind,member(state,b.id).kind];
+    if(a.id===b.id||origins.includes("Synth")||origins.includes("Vesperan")&&origins[0]!==origins[1]) return false;
+    const related=ancestors(state,a.id);
+    if([...ancestors(state,b.id)].some(id=>related.has(id))) return false;
+    return [a,b].every(person=>serviceAge(state,person)>=336&&serviceAge(state,person)<8*336&&
+      familyPreference(state,person.id)!=="Prefers no family"&&!away(state,person.id));
+  }
+  function processLifeCycles(state:Colony) {
+    for(const person of [...state.crew]) {
+      if(serviceAge(state,person)===9*336) note(state,member(state,person.id).name+" intends to retire offworld in one year.");
+      if(serviceAge(state,person)<10*336||away(state,person.id)||state.crew.length<=1) continue;
+      if(person.id===state.government.leader) {
+        const successor=state.crew.filter(peer=>peer.id!==person.id&&!away(state,peer.id)).sort((a,b)=>b.xp-a.xp||a.id-b.id)[0];
+        if(!successor) continue;
+        state.government.leader=successor.id;
+        note(state,member(state,successor.id).name+" assumed command after retirement.");
+      }
+      for(const room of allRooms(state)) if(room) room.slots=room.slots.map(id=>id===person.id?null:id);
+      delete state.conversations[person.id];
+      (state.retired??={})[person.id]=state.sol;
+      state.crew=state.crew.filter(peer=>peer.id!==person.id);
+      note(state,member(state,person.id).name+" retired offworld.");
+    }
+    if(state.growth&&state.growth.due<=state.sol&&state.crew.length<capacity(state)) {
+      const {parents,goal}=state.growth;
+      const id=state.recruitment.nextId++;
+      const origin=member(state,parents[0]).kind==="Vesperan"?"Vesperan":"Human";
+      const child=arrival(state.seed,id,state.epoch,origin);
+      const random=seededRandom(state.seed+"/child/"+id);
+      const inherited=Object.fromEntries(skills.map(skill=>{
+        const baseline=parents.map(parent=>aptitudes(state,parent)[skill]-(state.projects?.trained[parent]?.[skill]??0));
+        return [skill,Math.max(8,Math.min(17,Math.round((baseline[0]+baseline[1])/2)+Math.floor(random()*3)-1+Number(skill===goal)))];
+      }));
+      const strongest=[...skills].sort((a,b)=>inherited[b]-inherited[a])[0];
+      const preferredJobs=strongest==="Analysis"?["Analyst","Engineer"]:strongest==="Dexterity"?["Miner","Scout","Grower"]:["Empath"];
+      const job=random()<.6?preferredJobs[Math.floor(random()*preferredJobs.length)]:child.job;
+      const parentAppearance=parents.map(parent=>appearance(state,parent));
+      const features={eyes:parentAppearance[Math.floor(random()*2)].eyes,hair:parentAppearance[Math.floor(random()*2)].hair,face:parentAppearance[Math.floor(random()*2)].face};
+      const portrait=inheritedPortrait(id,state.seed,origin,features);
+      state.generated[id]={name:child.name,job,trait:child.trait,kind:origin,parents,inherited,appearance:features,...(portrait?{portrait}:{})};
+      state.crew.push({id,xp:0,ascended:false,joined:state.sol});
+      delete state.growth;
+      note(state,child.name+" completed a growth cycle and joined as an adult.");
+    }
+    if(state.familyRequests) state.familyRequests=state.familyRequests.filter(request=>request.parents.every(id=>state.crew.some(person=>person.id===id)));
+    if(!chapterOpen(state)||(state.sol-1)%28!==0) return;
+    const requests=(state.familyRequests??=[]).filter(request=>{
+      const [a,b]=request.parents.map(id=>state.crew.find(person=>person.id===id));
+      return a&&b&&canPair(state,a,b);
+    });
+    const reserved=new Set([...requests.flatMap(request=>request.parents),...(state.growth?.parents??[])]);
+    if(state.government.happiness>=55&&capacity(state)>state.crew.length+Number(Boolean(state.growth))) {
+      const candidates=state.crew.filter(person=>!reserved.has(person.id)).sort((a,b)=>a.id-b.id);
+      for(const a of candidates) {
+        if(requests.length>=3||reserved.has(a.id)) continue;
+        const peers=candidates.filter(b=>!reserved.has(b.id)&&canPair(state,a,b));
+        peers.sort((b,c)=>Number(member(state,a.id).job===member(state,c.id).job)-Number(member(state,a.id).job===member(state,b.id).job)||b.id-c.id);
+        const b=peers[0];
+        if(!b) continue;
+        const random=seededRandom(state.seed+"/family-review/"+state.sol+"/"+a.id+"/"+b.id);
+        if(random()>(familyPreference(state,a.id)==="Wants family"&&familyPreference(state,b.id)==="Wants family"?.8:.4)) continue;
+        requests.push({parents:[a.id,b.id],sol:state.sol,...(state.chapterGoal&&random()<.75?{goal:state.chapterGoal}:{})});
+        reserved.add(a.id);reserved.add(b.id);
+        note(state,member(state,a.id).name+" and "+member(state,b.id).name+" submitted a family request.");
+      }
+    }
+    state.familyRequests=requests;
+  }
   const contactReady=(state:Colony)=>allRooms(state).some(room=>room?.type==="relay"&&
     room.slots.some(id=>id!==null&&!away(state,id)&&state.crew.find(person=>person.id===id)?.ascended));
   const developed=(state:Colony,epoch:number)=>destinations.filter((destination,id)=>destination.epoch===epoch&&state.campaign.status[id]===2).length;
@@ -1039,7 +1174,10 @@ export const Sim = (() => {
       case "scrap":
         if(!room||!canScrap(state,room,index,site)) return false;
         transfer(state,scrapValue(room),1);
-        if(room.type==="hangar") for(let slot=0;slot<3;slot++) delete state.loadouts[index*3+slot];
+        if(room.type==="hangar") for(let slot=0;slot<3;slot++) {
+          delete state.loadouts[index*3+slot];
+          if(state.wear) delete state.wear[index*3+slot];
+        }
         siteRooms[index]=null;
         note(state,rooms[room.type].name+" scrapped at "+siteName(site,state)+".");
         break;
@@ -1073,12 +1211,40 @@ export const Sim = (() => {
            !state.loadouts[index]?.includes(value)) return false;
         state.loadouts[index]=state.loadouts[index].filter(part=>part!==value);
         break;
+      case "service-rover":
+        if(!fleet(state).includes(index)||inUse(state,index)||!roverWear(state,index)||!spend(serviceCost(state,index))) return false;
+        delete (state.wear??={})[index];
+        note(state,"Rover "+(index+1)+" returned to full service.");
+        break;
+      case "chapter-goal": {
+        if(!chapterOpen(state)||!state.tech.includes("geneEditing")||typeof value!=="string"||!skills.includes(value as Aptitude)) return false;
+        const year=Math.floor((state.sol-1)/336);
+        if(state.chapterVoteYear===year||state.chapterGoal===value) return false;
+        const goal=value as Aptitude;
+        const conviction=goal==="Analysis"?"Discovery":goal==="Dexterity"?"Security":"Stewardship";
+        const yes=state.crew.filter(person=>convictions(state,person.id)[conviction]>=2).length;
+        state.chapterVoteYear=year;
+        if(!authorise(state,yes,state.crew.length)) {note(state,"The council rejected the Chapterhouse priority.");break;}
+        state.chapterGoal=goal;
+        note(state,"The council adopted "+goal+" as the Chapterhouse priority.");
+        break;
+      }
+      case "family-start": {
+        const request=state.familyRequests?.[index];
+        if(!request||!chapterOpen(state)||state.growth||capacity(state)<=state.crew.length) return false;
+        const [a,b]=request.parents.map(id=>state.crew.find(person=>person.id===id));
+        if(!a||!b||!canPair(state,a,b)||!spend(familyCost(request.goal))) return false;
+        state.growth={parents:request.parents,due:state.sol+14,goal:request.goal};
+        state.familyRequests!.splice(index,1);
+        note(state,"A Chapterhouse growth cycle has begun.");
+        break;
+      }
       case "recruit": {
         const candidate=state.recruitment.offers.find(offer=>offer.id===index);
-        if(!candidate?.cost || state.crew.length>=capacity(state) || !spend(candidate.cost)) return false;
+        if(!candidate?.cost || state.crew.length+Number(Boolean(state.growth))>=capacity(state) || !spend(candidate.cost)) return false;
         state.generated[index]=candidate;
         state.recruitment.offers=state.recruitment.offers.filter(offer=>offer.id!==index);
-        state.crew.push({id:index,xp:0,ascended:false});
+        state.crew.push({id:index,xp:0,ascended:false,joined:state.sol});
         note(state,candidate.name+" joined the colony.");
         break;
       }
@@ -1200,7 +1366,7 @@ export const Sim = (() => {
         Number.isSafeInteger(report.sol)&&report.sol>=1&&report.sol<=state.sol&&Number.isInteger(report.leader)&&
         (settlers[report.leader]||state.generated?.[report.leader]))||
       new Set(state.crisisReports.map(report=>report.epoch)).size!==state.crisisReports.length)) return false;
-    if(state?.turnLength!==undefined&&state.turnLength!==1&&state.turnLength!==7) return false;
+    if(state?.turnLength!==undefined&&![1,7,28,336].includes(state.turnLength)) return false;
     const deal=state?.freight;
     if(deal!==undefined&&(!deal||!Array.isArray(state.sectors)||!Number.isInteger(deal.site)||
        !Array.isArray(deal.path)||deal.path.length<2||new Set(deal.path).size!==deal.path.length||
@@ -1256,9 +1422,12 @@ export const Sim = (() => {
     const validPerson=(person:Settler)=>person && typeof person.name==="string"&&person.name.length<=70 &&
       selection([person.kind],["Human","Cyborg","Synth","Vesperan"]) && selection([person.job],classes) &&
       selection([person.trait],["Deliberate","Precise","Resourceful","Curious"]) &&
-      (person.portrait===undefined||typeof person.portrait==="string"&&validRecruitPortrait(person.portrait,person.kind));
+      (person.portrait===undefined||typeof person.portrait==="string"&&validRecruitPortrait(person.portrait,person.kind))&&
+      (person.inherited===undefined||skills.every(skill=>Number.isInteger(person.inherited?.[skill])&&person.inherited![skill]>=8&&person.inherited![skill]<=17))&&
+      (person.appearance===undefined||Object.keys(person.appearance).length===3&&["eyes","hair","face"].every(key=>typeof person.appearance![key as keyof Appearance]==="string"&&person.appearance![key as keyof Appearance].length<=20));
     if(!state.generated || !state.leader || !state.loadouts || typeof state.firstReturn!=="boolean" ||
-      !Object.values(state.generated).every(validPerson) ||
+      !Object.entries(state.generated).every(([id,person])=>validPerson(person)&&
+        (person.parents===undefined||Array.isArray(person.parents)&&person.parents.length===2&&new Set(person.parents).size===2&&person.parents.every(parent=>Number.isInteger(parent)&&parent>=0&&parent<Number(id)&&member(state,parent)))) ||
       !Object.values(state.leader).every(choice=>choice===0||choice===1) ||
       !state.recruitment || !Number.isSafeInteger(state.recruitment.cycle) || !Number.isSafeInteger(state.recruitment.nextId) ||
       state.recruitment.nextId<9 || !Array.isArray(state.recruitment.offers) || state.recruitment.offers.length>8 ||
@@ -1298,10 +1467,11 @@ export const Sim = (() => {
     const ids=new Set();
     for(const person of state.crew) {
       if(!person || !Number.isInteger(person.id) || !member(state,person.id) || ids.has(person.id) ||
-         !Number.isInteger(person.xp) || person.xp<0 || person.xp>18 || typeof person.ascended!=="boolean") return false;
+         !Number.isInteger(person.xp) || person.xp<0 || person.xp>18 || typeof person.ascended!=="boolean" ||
+         (person.joined!==undefined&&(!Number.isSafeInteger(person.joined)||person.joined<1||person.joined>state.sol))) return false;
       ids.add(person.id);
     }
-    if(![0,1,2,3].every(id=>ids.has(id))||!ids.has(government.leader)||
+    if(![0,1,2,3].every(id=>ids.has(id)||state.retired?.[id]!==undefined)||!ids.has(government.leader)||
       !government.events.every(event=>event&&["founding","election","recall"].includes(event.type)&&
         Number.isSafeInteger(event.sol)&&event.sol<=state.sol&&member(state,event.previous)&&member(state,event.leader)&&
         Number.isInteger(event.happiness)&&event.happiness>=0&&event.happiness<=100&&
@@ -1323,6 +1493,15 @@ export const Sim = (() => {
       }
     }
     const vehicles=fleet(state);
+    if(state.retired!==undefined&&(!state.retired||!Object.entries(state.retired).every(([id,sol])=>member(state,Number(id))&&!ids.has(Number(id))&&Number.isSafeInteger(sol)&&sol>=1&&sol<=state.sol))) return false;
+    if(state.wear!==undefined&&(!state.wear||!Object.entries(state.wear).every(([id,n])=>vehicles.includes(Number(id))&&Number.isInteger(n)&&n>=0&&n<=100))) return false;
+    if(state.tradeOrders!==undefined&&(!Array.isArray(state.tradeOrders)||new Set(state.tradeOrders.map(order=>order.resource)).size!==state.tradeOrders.length||
+      !state.tradeOrders.every(order=>order&&traders.some(trader=>trader.buys.includes(order.resource))&&Number.isSafeInteger(order.reserve)&&order.reserve>=0&&Number.isInteger(order.quantity)&&order.quantity>=1&&order.quantity<=marketLimit&&Number.isInteger(order.last)&&order.last>=-1&&order.last<=marketWindow(state.sol)))) return false;
+    const validParents=(parents:number[])=>Array.isArray(parents)&&parents.length===2&&new Set(parents).size===2&&parents.every(id=>Number.isInteger(id)&&member(state,id)&&member(state,id).kind!=="Synth");
+    if(state.chapterGoal!==undefined&&!skills.includes(state.chapterGoal)) return false;
+    if(state.chapterVoteYear!==undefined&&(!Number.isInteger(state.chapterVoteYear)||state.chapterVoteYear<0||state.chapterVoteYear>Math.floor((state.sol-1)/336))) return false;
+    if(state.familyRequests!==undefined&&(!Array.isArray(state.familyRequests)||!state.familyRequests.every(request=>request&&validParents(request.parents)&&Number.isSafeInteger(request.sol)&&request.sol>=1&&request.sol<=state.sol&&(!request.goal||skills.includes(request.goal))))) return false;
+    if(state.growth!==undefined&&(!state.growth||!validParents(state.growth.parents)||!Number.isSafeInteger(state.growth.due)||state.growth.due<1||state.growth.goal!==undefined&&!skills.includes(state.growth.goal))) return false;
     if(!Object.entries(state.loadouts).every(([id,parts])=>vehicles.includes(Number(id)) &&
        Array.isArray(parts) && selection(parts,Object.keys(modules)) && new Set(parts.map(part=>modules[part].slot)).size===parts.length)) return false;
     const travelling=new Set<number>(), driving=new Set<number>(), targets=new Set<number>();
@@ -1397,6 +1576,7 @@ export const Sim = (() => {
     return migrateCrises(legacy);
   }
   function migrateCrises(state:Colony) {
+    for(const person of state.crew) person.joined??=person.id<4?1:state.sol;
     if(state.crisisReports===undefined&&state.crisisBaseline===undefined) {
       const alreadySupplied=surface(state.seed).some((type,id)=>type==="ice"&&state.sectors[id]===2);
       state.crisisBaseline=crisisResolved(state,alreadySupplied)?state.epoch:state.epoch-1;
@@ -1405,7 +1585,7 @@ export const Sim = (() => {
   }
   return {resources,epochs,eras,destinations,orbitalSiteBase,charters,classes,species,rooms,technologies,gates,settlers,terrain,surface,yields,ascensionCost,goal,modules,
     fresh,easySupplies,canReceiveAid,setDifficulty,canPay,level,kind,capacity,layout,layouts,allRooms,siteName,districts,districtSize,baseBays,siteDistricts,districtAt,districtRequirements,coinResearchCost,projectState,constructionCost,researchMaterials,researchPoints,commissioningCost,commissioningPoints,commissioningReady,hasResearchGoal,buildDuration,upgradeDuration,trainingCost,surveyStake,reliefShipment,freightTerms,spurCost,freightOpen,freightStage,freightBallots,crewWorldview,railPath,governments,governmentForm,policies,policyAvailable,convictions,convictionSummary,individualApproval,approval,skills,jobsFor,operatingCost,aptitudes,candidates,assignmentBonus,staffingOpportunity,scrapValue,canScrap,production,tick,upkeep,canSurvey,canExplore,missionGoal,routeTo,upgradeCost,eligible,act,valid,migrate,member,away,recruitmentPower,recruitmentInterval,fleet,inUse,expeditionSpecialist,expeditionPerks,estimate,dispatch,dialogue,canCore,techName,techRequirements,gateRequirements,
-    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,recruitmentOfferLimit,applicantProfile,commandUpgrades,commandPerks,reliefCost,moraleDrivers,moraleTarget,idleWorkers,tradeOpen,tradeQuote,trade,traders,visitors,marketPeriod,marketWindow,marketLot};
+    contactReady,canBuild,flightPlan,launchFlight,concordCost,concordRequirements,crisisPending,origins,recruitmentCost,requestRecruit,recruitmentOfferLimit,applicantProfile,commandUpgrades,commandPerks,reliefCost,moraleDrivers,moraleTarget,idleWorkers,tradeOpen,tradeQuote,trade,bestTrade,setTradeOrder,traders,visitors,marketPeriod,marketWindow,marketLot,marketLimit,roverWear,serviceCost,serviceAge,familyPreference,chapterOpen,familyCost,appearance,canPair};
 })();
 
 

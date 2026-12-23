@@ -1,4 +1,4 @@
-# Far Meridian
+# Distant Meridian
 
 Open `index.html` in a browser to read the mission briefing and enter the colony. The included build runs locally without an installation or internet connection.
 

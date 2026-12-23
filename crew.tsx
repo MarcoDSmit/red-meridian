@@ -23,6 +23,7 @@ function Roster({state,selected}:Props) {
   const capacity=Sim.capacity(state);
   return <div className="pane">
     <h2>Crew roster</h2><p className="muted">{state.crew.length} / {capacity} berths occupied</p>
+    <p><button data-view="chapterhouse">Chapterhouse and family records</button></p>
     <div className="roster">
       {state.crew.map(person=>{
         const {id}=person;
@@ -55,7 +56,7 @@ function Arrivals({state}:Props) {
           <button data-action="request-recruit" disabled={!Sim.canPay(state,Sim.recruitmentCost)}>Transmit · {<Amounts values={Sim.recruitmentCost}/>}</button>
         </div>}
     </section>}
-    <p className="muted">Recruitment power {Sim.recruitmentPower(state)} · Open berths {Math.max(0,capacity-state.crew.length)} · Next arrivals in {Math.max(1,state.recruitment.cycle+Sim.recruitmentInterval(state)-state.sol)} sols.</p>
+    <p className="muted">Recruitment power {Sim.recruitmentPower(state)} · Open berths {Math.max(0,capacity-state.crew.length-Number(Boolean(state.growth)))} · Next arrivals in {Math.max(1,state.recruitment.cycle+Sim.recruitmentInterval(state)-state.sol)} sols.</p>
     <p className="muted">Build or upgrade housing, research Long-range communications, or train the Commander as a Recruitment liaison. Up to {Sim.recruitmentOfferLimit(state)} candidates per cycle.</p>
     <div className="arrivals">
       {!state.recruitment.offers.length && <p>The current candidates have joined. More will arrive in the next cycle.</p>}
@@ -81,7 +82,7 @@ function Arrivals({state}:Props) {
           </div>
           <p className="muted">{profile.vacancies?profile.vacancies+" matching vacant work slot"+(profile.vacancies===1?"":"s"):"No matching vacant work slots"}</p>
           <p><small>{person.priorityUntil!==undefined?"Requested arrival · ":""}<Amounts values={person.cost}/></small></p>
-          <button data-action="recruit" data-index={id} disabled={state.crew.length>=capacity || !Sim.canPay(state,person.cost)}>Recruit</button>
+          <button data-action="recruit" data-index={id} disabled={state.crew.length+Number(Boolean(state.growth))>=capacity || !Sim.canPay(state,person.cost)}>Recruit</button>
         </article>;
       })}
     </div>
@@ -116,6 +117,9 @@ function Dossier({state,selected}:Props) {
     <p><small>Approval {Sim.individualApproval(state,id)}% · {Object.entries(Sim.convictions(state,id)).map(([key,value])=>key+" "+value+"/4").join(" · ")}</small></p>
     <p><small>Worldview · {Object.values(Sim.crewWorldview(state,id)).join(" / ")}</small></p>
     <p><small>{Object.entries(Sim.aptitudes(state,id)).map(([key,value])=>key+" "+value).join(" · ")}</small></p>
+    <p><small>Active service · {Math.floor(Sim.serviceAge(state,person)/336)} years, {Sim.serviceAge(state,person)%336} sols</small></p>
+    {origin!=="Synth"&&<p><small>Family preference · {Sim.familyPreference(state,id)}{Sim.member(state,id).parents&&" · Parents: "+Sim.member(state,id).parents!.map(parent=>Sim.member(state,parent).name).join(" & ")}</small></p>}
+    {origin!=="Synth"&&<p><small>Recorded appearance · {Object.entries(Sim.appearance(state,id)).map(([key,value])=>key+" "+value).join(" · ")}</small></p>}
     <p><button data-resonant-help>What is a Resonant colonist?</button></p>
     {person.ascended && <p>Resonant · an ascended colonist attuned to the alien signal, gaining +2 output in Relays and Garden Domes and able to establish First Contact.</p>}
     {state.tech.includes("resonanceStudies") && !person.ascended && <p><button data-action="ascend" data-index={id} disabled={Sim.level(person)<3 || !Sim.canPay(state,Sim.ascensionCost)}>Transcend · {<Amounts values={Sim.ascensionCost}/>}</button><br/><small>Requires level 3. Resonant crew gain +2 output in Relays and Garden Domes and can staff the relay for First Contact.</small></p>}

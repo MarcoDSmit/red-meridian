@@ -15,13 +15,14 @@ const safe = value => String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"
 let state=Sim.fresh();
 let started=false, startDifficulty="standard";
 let currentView="hq", selectedRoom=2, selectedSector=13, selectedCrew=0, message="";
+let turnReport="";
 let db, pendingSave="", saveSequence=0;
 let party=[], transport=[], selectedBrief="", selectedSite=homeSector;
 let deepTask=false, researchFocus="", destinationFocus=0, flightCrew=[];
 const homeCenter=sectors[homeSector].map(value=>value+.5);
 const camera={center:[...homeCenter],size:76};
 let suppressMapClick=false;
-const timeGuide="<b>A sol is one local planetary day.</b> At the end of each sol, rooms produce resources, the crew uses supplies, and staffed workers can gain XP. <b>End turn</b> advances one sol or one seven-sol week. Weekly turns still process production, rations, research and arrivals each sol.";
+const timeGuide="<b>A sol is one local planetary day.</b> Rooms produce resources, the crew uses supplies, and staffed workers can gain XP each sol. Weeks are seven sols, months 28 sols and years 336 sols. Month turns open in Orbital and year turns in Galactic. Longer turns pause for critical events.";
 
 function save() {
   const snapshot=JSON.stringify(state);
@@ -40,7 +41,7 @@ const cost = values => `<span class="resource-list">${Object.entries(values).map
   <span>${amount}<span class="sr-only"> ${Sim.resources[id]}</span></span></span>`).join("")}</span>`;
 const roomArt={
   hab:0,farm:1,dome:1,lab:2,fluxLab:2,archive:2,forge:3,synthforge:3,hangar:3,
-  solar:5,refinery:5,mine:6,dock:6,tavern:0,spiceGarden:1,roverWorks:3,shipWorks:3,academy:2,inductionForge:3,fluxArray:5,archiveGrid:2,recoveryForge:3,tradepost:6,relay:7,launch:7,embassy:7,gate:7
+  solar:5,refinery:5,mine:6,dock:6,tavern:0,spiceGarden:1,roverWorks:3,shipWorks:3,academy:2,chapterhouse:2,inductionForge:3,fluxArray:5,archiveGrid:2,recoveryForge:3,tradepost:6,relay:7,launch:7,embassy:7,gate:7
 };
 function cutaway(type,level,className) {
   const cell=roomArt[type]??6;
@@ -127,7 +128,7 @@ function colony() {
   }).join("");
   $("#view").innerHTML=`${Object.keys(state.sites).length?`<div class="settlement-nav" role="group" aria-label="Settlement tabs">
   ${[homeSector,...Object.keys(state.sites).map(Number)].map(id=>`<button data-site="${id}" aria-pressed="${id===selectedSite}">${safe(Sim.siteName(id,state))}</button>`).join("")}</div>`:""}
-  <div class="settlement-nav"><button data-action="rename" data-index="0">Rename ${safe(localName)}</button>
+  <div class="settlement-nav"><button data-view="operations">Operations</button><button data-action="rename" data-index="0">Rename ${safe(localName)}</button>
     ${plans.length?`<button data-pick-room="0" aria-pressed="${selectedRoom>=0&&!district}">Core bays</button>`:""}
     ${plans.map((id,index)=>`<button data-pick-room="${base+index*Sim.districtSize}" aria-pressed="${district===id}">${Sim.districts[id].name}</button>`).join("")}
     <button data-pick-room="-1" aria-pressed="${selectedRoom===-1}">Expand settlement</button></div>
@@ -153,7 +154,7 @@ function colony() {
   const room=local[selectedRoom];
   const location=`<p class="eyebrow">DECK ${Math.floor(selectedRoom/4)+1} / BAY ${selectedRoom%4+1}</p>`;
   if(!room) {
-    $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="cards">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite,selectedRoom)).map(([type,spec])=>
+    $("#detail").innerHTML=location+`<h2>Build a room</h2><div class="construction-list">${Object.entries(Sim.rooms).filter(([type])=>Sim.canBuild(state,type,selectedSite,selectedRoom)).map(([type,spec])=>
       `<div class="card"><h3>${spec.name}</h3>${cutaway(type,1,"room-preview")}<small>${spec.desc||"Produces "+Sim.resources[spec.output]+(spec.input?" · Uses "+cost(spec.input):"")}</small><br>
       <p><small>${Sim.buildDuration(type)} sol(s) to build</small></p>
       ${action("build",selectedRoom,cost(Sim.constructionCost(state,type,selectedSite)),Sim.canPay(state,Sim.constructionCost(state,type,selectedSite)),type)}</div>`).join("")}</div>`;
@@ -182,6 +183,7 @@ function colony() {
   ${production.bonuses.length?`<p><small>${production.bonuses.join("<br>")}</small></p>`:""}
   ${room.type==="hangar"?hangar(selectedRoom):""}
   ${room.type==="academy"?academyPanel(room):""}
+  ${room.type==="chapterhouse"?'<p><button data-view="chapterhouse">Manage Chapterhouse</button></p>':""}
   ${room.upgradeDue?`<p>Upgrade completes on sol ${room.upgradeDue}. The room continues at its current level.</p>`:
     room.level<3?`<p>${action("upgrade",selectedRoom,"Upgrade · "+Sim.upgradeDuration(room)+" sol(s) · "+cost(upgrade),Sim.canPay(state,upgrade))}</p>`:""}
   <p>${action("scrap",selectedRoom,"Scrap · Recover "+cost(Sim.scrapValue(room)),Sim.canScrap(state,room,selectedRoom,selectedSite))}</p>`;
@@ -201,18 +203,57 @@ function academyPanel(room) {
     }).join("")}</section>`;
 }
 function hangar(bay) {
-  return `<div class="fleet">${Sim.fleet(state).filter(id=>Math.floor(id/3)===bay).map(id=>{
-    const installed=state.loadouts[id]??[];
-    const busy=Sim.inUse(state,id);
-    return `<section class="card"><h3>Rover ${id+1}</h3><p class="muted">${busy?"On expedition":"Available at base"}</p>
-    ${Object.entries(Sim.modules).map(([key,module])=>{
-      const fitted=installed.includes(key);
-      const slotFree=!installed.some(part=>Sim.modules[part].slot===module.slot);
-      return `<p><b>${module.name}</b><br><small>${module.desc}</small><br>
-      ${fitted?action("remove-module",id,"Scrap module",!busy,key):
-        action("fit",id,"Fit · "+cost(module.cost),!busy&&slotFree&&Sim.canPay(state,module.cost),key)}</p>`;
-    }).join("")}</section>`;
-  }).join("")}</div>`;
+  return `<p>${Sim.fleet(state).filter(id=>Math.floor(id/3)===bay).length} rovers stationed here.</p><button data-view="vehicles">Open Vehicle Bay</button>`;
+}
+
+let selectedRover=null;
+function vehicleBay() {
+  const fleet=Sim.fleet(state);
+  if(!fleet.includes(selectedRover)) selectedRover=fleet[0]??null;
+  if(selectedRover===null) {
+    $("#view").innerHTML='<div class="pane"><h2>Vehicle Bay</h2><p>Build a Transport Hangar at Vesper. Each completed level supplies one rover.</p><button data-view="colony">Open settlements</button></div>';
+    $("#detail").innerHTML="<p>No rovers stationed.</p>";
+    return;
+  }
+  const id=selectedRover,installed=state.loadouts[id]??[];
+  const mission=state.missions.find(item=>item.fleet.includes(id));
+  const wear=Sim.roverWear(state,id);
+  $("#view").innerHTML=`<div class="pane"><header class="hq-heading"><div><p class="eyebrow">TRANSPORT HANGAR</p><h2>Vehicle Bay</h2></div><p>${fleet.length} rovers</p></header>
+    <div class="settlement-nav">${fleet.map(rover=>`<button data-rover-pick="${rover}" aria-pressed="${rover===id}">Rover ${rover+1} · ${Sim.inUse(state,rover)?"Away":Sim.roverWear(state,rover)>=100?"Service due":"Ready"}</button>`).join("")}</div>
+    <div class="rover-workshop ${installed.map(key=>"fitted-"+key).join(" ")}" aria-label="Rover fitting schematic">
+      <div class="rover-model"><div class="rover-wheel front"></div><div class="rover-wheel rear"></div><div class="rover-hull"></div><div class="rover-cab"></div><div class="rover-instrument"></div><div class="rover-drone"></div></div>
+      <span class="rover-label">ROVER ${id+1}</span>
+    </div>
+    <div class="vehicle-summary"><h3>Condition ${100-wear}%</h3><meter min="0" max="100" value="${100-wear}" aria-label="Rover condition"></meter>
+      <p>${mission?"On expedition · Return sol "+mission.arrives:wear>=100?"Service required before dispatch.":"Available at Vesper."}</p>
+      ${wear?action("service-rover",id,"Service · "+cost(Sim.serviceCost(state,id)),!mission&&Sim.canPay(state,Sim.serviceCost(state,id))):""}</div>
+    <div class="vehicle-modules">${["chassis","instrument","support"].map(slot=>`<section class="hq-panel"><h3>${slot[0].toUpperCase()+slot.slice(1)}</h3>
+      ${Object.entries(Sim.modules).filter(([,module])=>module.slot===slot).map(([key,module])=>{
+        const fitted=installed.includes(key);
+        return `<p><b>${module.name}</b><br><small>${module.desc}</small></p>${fitted?action("remove-module",id,"Remove module",!mission,key):action("fit",id,"Fit · "+cost(module.cost),!mission&&!installed.some(part=>Sim.modules[part].slot===slot)&&Sim.canPay(state,module.cost),key)}`;
+      }).join("")}</section>`).join("")}</div></div>`;
+  $("#detail").innerHTML=`<h2>Fleet readiness</h2><p>${fleet.filter(rover=>!Sim.inUse(state,rover)&&Sim.roverWear(state,rover)<100).length} of ${fleet.length} rovers ready for expedition.</p>
+    <p>Expeditions add wear based on distance. Service restores condition. Fittings affect fieldwork, travel and survey samples.</p>
+    <button data-hq-room="${Math.floor(id/3)}" data-hq-site="${homeSector}">Manage Hangar</button><p><button data-view="map">Plan expedition</button></p>`;
+}
+
+function operationsView() {
+  const sites=[homeSector,...Object.keys(state.sites).map(Number)];
+  $("#view").innerHTML=`<div class="pane"><header class="hq-heading"><h2>Settlement operations</h2><button data-view="colony">Colony view</button></header>
+    <p class="muted">Gross production and staffing by building. Actual net changes depend on supplies and upkeep.</p>
+    ${sites.map(site=>{
+      const bays=Sim.layout(state,site), active=bays.filter(room=>room&&!room.buildDue);
+      const vacancies=active.flatMap(room=>room.slots).filter(id=>id===null).length;
+      return `<section class="hq-panel operations-site"><h3>${safe(Sim.siteName(site,state))}</h3>
+        <p>${active.length} active buildings · ${vacancies} vacant slots · ${bays.filter(room=>room===null).length} free bays</p>
+        <div class="operations-list">${bays.flatMap((room,bay)=>{
+          if(!room) return [];
+          const spec=Sim.rooms[room.type], output=Sim.production(state,room,bays).total;
+          return [`<div class="operations-row"><span><b>${spec.name}</b><small>Level ${room.level} · ${room.buildDue?"Building":room.upgradeDue?"Upgrading":room.slots.filter(id=>id!==null&&!Sim.away(state,id)).length+"/"+room.slots.length+" working"}</small></span><span>${spec.output&&!room.buildDue?cost({[spec.output]:output})+" /sol":""}${spec.input?'<small>Uses '+cost(Sim.operatingCost(room))+'</small>':""}</span><button data-hq-room="${bay}" data-hq-site="${site}">Manage</button></div>`];
+        }).join("")||"<p>No buildings yet.</p>"}</div>
+        <button data-site="${site}">Open settlement</button></section>`;
+    }).join("")}</div>`;
+  $("#detail").innerHTML=`<h2>Network workforce</h2><p>${Sim.idleWorkers(state).length} unassigned crew.</p><p><button data-view="crew">Crew roster</button></p><p><button data-view="arrivals">Recruit staff</button></p>`;
 }
 
 const icons={unknown:"?",ice:"❆",ridge:"▲",ruin:"◈",dust:"≋",home:"◉"};
@@ -336,7 +377,7 @@ function enableMapPan(viewport) {
 }
 
 function planner(goal,plan) {
-  const availableFleet=Sim.fleet(state).filter(id=>!Sim.inUse(state,id));
+  const availableFleet=Sim.fleet(state).filter(id=>!Sim.inUse(state,id)&&Sim.roverWear(state,id)<100);
   const availableCrew=state.crew.filter(person=>!Sim.away(state,person.id));
   const assigned=new Set(Sim.allRooms(state).flatMap(room=>room?.slots??[]));
   const teamSlots=2+2*transport.length;
@@ -357,7 +398,7 @@ function planner(goal,plan) {
       }).join("")}</fieldset>
     <fieldset><legend>Transport</legend><p class="muted">${state.missions.some(mission=>!mission.fleet.length)?"Foot team already deployed.":"Travel on foot or select available rovers."}</p>
       ${availableFleet.map(id=>`<label><input type="checkbox" data-rover="${id}" ${transport.includes(id)?"checked":transport.length>=party.length?"disabled":""}>
-      <span>Rover ${id+1}${state.loadouts[id]?.length?" · "+state.loadouts[id].map(part=>Sim.modules[part].name).join(", "):""}</span></label>`).join("")||"<p>No idle rovers. Build a Transport Hangar at Vesper to add one.</p>"}</fieldset>
+      <span>Rover ${id+1}${state.loadouts[id]?.length?" · "+state.loadouts[id].map(part=>Sim.modules[part].name).join(", "):""}</span></label>`).join("")||"<p>No ready rovers. <button data-view='vehicles'>Open Vehicle Bay</button></p>"}</fieldset>
     <p class="muted">Scouts speed up exploration, Analysts speed up surveys, and Miners speed up development. Tracks help on ice and ridges.</p>
     ${plan?`<p><b>${plan.duration} ${plan.duration===1?"sol":"sols"}</b> · Returns sol ${state.sol+plan.duration}<br>
     From ${safe(Sim.siteName(plan.route[0],state))} · ${plan.distance} tile${plan.distance===1?"":"s"}<br>${cost(plan.supplies)}${Object.keys(plan.bonus).length?"<br>Expected samples · "+cost(plan.bonus):""}</p>`:
@@ -498,40 +539,57 @@ function freightCouncil() {
 }
 
 function tradeView() {
-  const tech=state.tech.includes("tradeRoutes");
   const open=Sim.tradeOpen(state);
   const visitors=Sim.visitors(state.sol);
   const next=(Sim.marketWindow(state.sol)+1)*Sim.marketPeriod+1;
-  $("#view").innerHTML=`<div class="pane exchange"><p class="eyebrow">VESPER EXCHANGE</p><h2>Trade</h2>
-    ${!tech?`<p>Research <b>Market logistics</b> in the Industrial research catalogue to unlock Trade Posts.</p>
-      <p><button data-tech="tradeRoutes">Open research dossier</button></p>`:!open?
-      "<p>Build a Trade Post and staff an Empath or Scout slot to open the exchange.</p>":
-      `<p>Sell resources for Galactic Coin, then spend it with any visiting trader. Quotes and allotments reset on sol ${next}.</p>
-      <div class="vendors">${visitors.map(id=>vendor(id)).join("")}</div>`}
+  const goods=[...new Set(visitors.flatMap(id=>[...Sim.traders[id].sells,...Sim.traders[id].buys]))]
+    .filter(resource=>visitors.some(id=>Sim.tradeQuote(state,id,resource,"buy")||Sim.tradeQuote(state,id,resource,"sell")));
+  $("#view").innerHTML=`<div class="pane exchange"><header class="hq-heading"><div><p class="eyebrow">VESPER EXCHANGE</p><h2>Trade</h2></div><strong>${cost({coin:state.resources.coin})}</strong></header>
+    ${!state.tech.includes("tradeRoutes")?`<p>Research Market logistics to unlock Trade Posts.</p><button data-tech="tradeRoutes">Open research</button>`:!open?
+      "<p>Build and staff a Trade Post to open the exchange.</p><button data-view='colony'>Open settlements</button>":
+      `<p class="muted">Choose a commodity and a trader. Best available prices are listed first. Allotments reset on sol ${next}.</p>
+      <div class="market-goods">${goods.map(resource=>marketCommodity(resource)).join("")}</div>`}
     </div>`;
-  $("#detail").innerHTML=`<h2>Galactic Coin</h2><p>${cost({coin:state.resources.coin})} in the treasury.</p>
-  <p class="muted">Each trader sets their own purchase and sale prices. Coin carries over when ships leave.</p>`;
+  $("#detail").innerHTML=`<h2>Visiting traders</h2>${visitors.map(id=>`<section class="campaign-objective"><h3>${Sim.traders[id].name}</h3><p>${Sim.traders[id].note}</p></section>`).join("")}
+    <h3>Standing sales</h3><p>Sell automatically once per market window, using the best available price. Food, ice and power sales retain at least seven sols of crew rations.</p>
+    ${(state.tradeOrders??[]).map(order=>`<p>${Sim.resources[order.resource]} · up to ${order.quantity} · keep ${order.reserve}<br><button data-cancel-order="${order.resource}">Cancel sale order</button></p>`).join("")||"<p class='muted'>No standing orders.</p>"}`;
 }
 
-function vendor(id) {
-  const trader=Sim.traders[id];
-  const goods=[...new Set([...trader.sells,...trader.buys])];
-  const offer=(resource,side)=>{
-    const quote=Sim.tradeQuote(state,id,resource,side);
-    if(!quote) return "<span class='muted'>—</span>";
-    const lot=Math.min(Sim.marketLot,quote.remaining);
-    const willing=lot>0&&(side==="buy"?state.resources.coin>=quote.price*lot:state.resources[resource]>=lot);
-    const one=quote.remaining>0&&(side==="buy"?state.resources.coin>=quote.price:state.resources[resource]>=1);
-    const order=(amount,allowed)=>`<button data-deal="${side}" data-trader="${id}" data-commodity="${resource}" data-quantity="${amount}" ${allowed?"":"disabled"}
-      aria-label="${side==="buy"?"Buy":"Sell"} ${amount} ${Sim.resources[resource]} for ${quote.price*amount} Galactic Coin">${amount}</button>`;
-    return `<span class="trade-quote">${cost({coin:quote.price})}<small> each · ${quote.remaining} left</small></span>
-      <div class="trade-lots">${order(1,one)}${lot>1?order(lot,willing):""}</div>`;
-  };
-  return `<section class="vendor"><p class="eyebrow">${trader.from.toUpperCase()}</p><h3>${trader.name}</h3><p class="muted">${trader.note}</p>
-    <table><thead><tr><th scope="col">Resource</th><th scope="col">Buy</th><th scope="col">Sell</th></tr></thead><tbody>
-    ${goods.filter(resource=>Sim.tradeQuote(state,id,resource,"buy")||Sim.tradeQuote(state,id,resource,"sell")).map(resource=>
-      `<tr><th scope="row">${icon(resource)} ${Sim.resources[resource]}</th><td>${offer(resource,"buy")}</td><td>${offer(resource,"sell")}</td></tr>`).join("")}
-    </tbody></table></section>`;
+function marketCommodity(resource) {
+  function sidePanel(side) {
+    const quotes=Sim.visitors(state.sol).flatMap(trader=>{
+      const offer=Sim.tradeQuote(state,trader,resource,side);
+      return offer&&offer.remaining?[{trader,...offer}]:[];
+    }).sort((a,b)=>side==="buy"?a.price-b.price:b.price-a.price);
+    if(!quotes.length) return `<div class="market-side"><h4>${side==="buy"?"Buy":"Sell"}</h4><small>No available offer</small></div>`;
+    return `<div class="market-side" data-quote-side="${side}" data-resource="${resource}">
+      <h4>${side==="buy"?"Buy":"Sell"}</h4>
+      <label>Trader<select data-quote-trader>${quotes.map((offer,i)=>`<option value="${offer.trader}">${Sim.traders[offer.trader].name} · ${offer.price}/unit${i===0?" · Best":""}</option>`).join("")}</select></label>
+      <label>Quantity<input data-quote-quantity type="number" min="1" value="1" max="${Sim.marketLimit}"></label>
+      <small data-quote-total></small><button data-market-action>${side==="buy"?"Buy":"Sell"}</button></div>`;
+  }
+  const standing=state.tradeOrders?.find(order=>order.resource===resource);
+  const canSell=Sim.traders.some(trader=>trader.buys.includes(resource));
+  return `<article class="market-commodity"><header><h3>${icon(resource)} ${Sim.resources[resource]}</h3><span><b>${state.resources[resource]}</b> in stock</span></header>
+    <div class="market-sides">${sidePanel("buy")}${sidePanel("sell")}</div>
+    ${canSell?`<details class="standing-sale"><summary>${standing?"Edit standing sale":"Create standing sale"}</summary><div class="market-order">
+      <label>Keep in stock<input data-order-reserve type="number" min="0" value="${standing?.reserve??30}"></label>
+      <label>Sell up to<input data-order-quantity type="number" min="1" max="${Sim.marketLimit}" value="${standing?.quantity??10}"></label>
+      <button data-save-order="${resource}">Save order</button></div></details>`:""}</article>`;
+}
+
+function updateMarketQuote(panel) {
+  const side=panel.dataset.quoteSide,resource=panel.dataset.resource;
+  const trader=Number(panel.querySelector("[data-quote-trader]").value);
+  const quantity=panel.querySelector("[data-quote-quantity]");
+  const offer=Sim.tradeQuote(state,trader,resource,side);
+  const max=offer?Math.min(offer.remaining,side==="buy"?Math.floor(state.resources.coin/offer.price):state.resources[resource]):0;
+  quantity.max=String(Math.max(1,max));
+  if(Number(quantity.value)>max&&max>0) quantity.value=String(max);
+  const amount=Number(quantity.value);
+  const valid=offer&&Number.isInteger(amount)&&amount>=1&&amount<=max;
+  panel.querySelector("[data-quote-total]").textContent=offer?`${offer.price*amount} Coin · ${max} available`:"Offer unavailable";
+  panel.querySelector("[data-market-action]").disabled=!valid;
 }
 
 function crewView() {
@@ -540,6 +598,31 @@ function crewView() {
 
 function arrivalsView() {
   renderCrew($("#view"),$("#detail"),{state,selected:selectedCrew},true);
+}
+
+function chapterhouseView() {
+  const ready=Sim.chapterOpen(state);
+  const projects=state.familyRequests??[];
+  const goal=state.chapterGoal;
+  const capacity=Sim.capacity(state)-state.crew.length;
+  const name=id=>safe(Sim.member(state,id).name);
+  $("#view").innerHTML=`<div class="pane"><header class="hq-heading"><div><p class="eyebrow">LINEAGE AND MEDICINE</p><h2>Chapterhouse</h2></div><button data-view="crew">Crew roster</button></header>
+    ${!state.tech.includes("chapterhouse")?`<p>Research Rapid Growth Tanks and the Lineage Chapterhouse in Interstellar.</p><button data-tech="chapterhouse">Open research</button>`:!ready?"<p>Build and staff a Lineage Chapterhouse to begin monthly family reviews.</p><button data-view='colony'>Open settlements</button>":`
+    <section class="hq-panel"><h3>Council priority</h3><p>Current priority · ${goal??"None"}. A consenting family may opt into this programme for one additional starting aptitude point.</p>
+      ${state.tech.includes("geneEditing")?`<div class="actions">${Sim.skills.map(skill=>action("chapter-goal",0,skill,goal!==skill&&state.chapterVoteYear!==Math.floor((state.sol-1)/336),skill)).join("")}</div><p><small>One council vote per colony year.</small></p>`:'<p>Requires Precision gene editing. <button data-tech="geneEditing">Open research</button></p>'}</section>
+    <section class="hq-panel"><h3>Growth tanks</h3>${state.growth?`<p>${state.growth.parents.map(name).join(" and ")} · Arrival sol ${state.growth.due}</p>${state.growth.due<=state.sol?"<p>Awaiting an open berth.</p>":""}`:"<p>No growth cycle running. One cycle takes 14 sols.</p>"}</section>
+    <section class="hq-panel"><h3>Family requests</h3><p>Reviews occur every 28 sols. Adult colonists choose whether to request a family based on service age, preferences, working relationships and living conditions.</p>
+      ${projects.length?projects.map((request,index)=>{
+        const [a,b]=request.parents.map(id=>state.crew.find(person=>person.id===id));
+        const price=Sim.familyCost(request.goal);
+        return `<article class="card"><h3>${request.parents.map(name).join(" & ")}</h3><p>${request.goal?"Accepted priority · "+request.goal:"Standard growth cycle"} · ${cost(price)}</p>
+          ${action("family-start",index,"Fund growth cycle",!state.growth&&capacity>0&&a&&b&&Sim.canPair(state,a,b)&&Sim.canPay(state,price))}</article>`;
+      }).join(""):"<p class='muted'>No pending requests. Keep housing and morale adequate.</p>"}</section>`}
+    <section class="hq-panel"><h3>Service and retirement</h3><p>Colonists normally serve ten colony years. At year nine they prepare for offworld retirement. Crew away on missions retire after returning.</p>
+      ${state.crew.filter(person=>Sim.serviceAge(state,person)>=9*336).map(person=>`<p>${name(person.id)} · Retirement due sol ${(person.joined??1)+10*336}</p>`).join("")||"<p>No crew approaching retirement.</p>"}
+      ${Object.entries(state.retired??{}).map(([id,sol])=>`<p>${name(Number(id))} · Retired sol ${sol}</p>`).join("")}</section></div>`;
+  $("#detail").innerHTML=`<h2>Family records</h2><p>Only organic Humans, Cyborgs and Vesperans can start a growth cycle. A Human–Cyborg pair has a Human child; implants are acquired.</p>
+    <p>Inherited appearance and aptitudes are recorded in the Crew dossier. Children arrive as adult level-one recruits.</p><p>Open berths · ${Math.max(0,capacity-Number(Boolean(state.growth)))}</p>`;
 }
 
 function headquarters(forecast,shortages) {
@@ -593,6 +676,11 @@ function headquarters(forecast,shortages) {
   if(!final&&met===requirements.length&&!commissioning) add("Epoch commissioning","All advancement requirements are met. Review the first instalment.",link("research","Begin commissioning"));
   if(!final&&Sim.commissioningReady(state)) add("Epoch ready for advancement","Commissioning research is finished. Review the final payment.",link("research","Review advancement"));
   if(state.government.happiness<55) add("Low morale","Improve living conditions and review political approval.",link("leader","Review morale"),true);
+  if(state.familyRequests?.length&&!state.growth) add("Family requests",state.familyRequests.length+" families await a Chapterhouse decision.",link("chapterhouse","Review requests"));
+  const serviceDue=Sim.fleet(state).filter(id=>Sim.roverWear(state,id)>=100).length;
+  if(serviceDue) add("Rover service due",serviceDue+" vehicles need maintenance before dispatch.",link("vehicles","Service fleet"));
+  const retiring=state.crew.filter(person=>Sim.serviceAge(state,person)>=9*336);
+  if(retiring.length) add("Retirement planning",retiring.length+" crew approaching or awaiting retirement.",link("chapterhouse","Review service records"));
   const manufactured=["spice","roverKit","shipKit"].filter(id=>state.resources[id]>0||delta(id)>0);
   const surplus=Sim.tradeOpen(state)?[...new Set(Sim.visitors(state.sol).flatMap(id=>Sim.traders[id].buys))]
     .filter(id=>!manufactured.includes(id)&&state.resources[id]>0&&delta(id)>0):[];
@@ -607,6 +695,7 @@ function headquarters(forecast,shortages) {
     room&&(room.buildDue||room.upgradeDue)?[{due:room.buildDue??room.upgradeDue,name:Sim.rooms[room.type].name+" · "+Sim.siteName(site,state)}]:[]));
   const queue=[...work,...state.missions.map(mission=>({due:mission.arrives,name:missionNames[mission.goal]+" · "+Sim.siteName(mission.target,state)})),
     ...state.campaign.flights.map(flight=>({due:flight.arrives,name:Sim.destinations[flight.destination].name+" · "+flight.goal})),
+    ...(state.growth?[{due:state.growth.due,name:"Chapterhouse growth cycle"}]:[]),
     ...(projects.training?[{due:projects.training.ready,name:"Specialist training"}]:[]),
     ...(state.recruitment.request?[{due:state.recruitment.request.due,name:"Recruitment response"}]:[])].sort((a,b)=>a.due-b.due);
   $("#view").innerHTML=`<div class="pane headquarters">
@@ -614,7 +703,7 @@ function headquarters(forecast,shortages) {
     <div class="hq-metrics">
       ${food}${ice}
       <article class="hq-stat"><span>Unassigned crew</span><strong>${idle.length}</strong><small>${vacancies} vacant worker slots</small></article>
-      <article class="hq-stat"><span>Housing</span><strong>${Math.max(0,berths)} free</strong><small>${state.crew.length}/${Sim.capacity(state)} berths occupied</small></article>
+      <article class="hq-stat"><span>Housing</span><strong>${Math.max(0,berths-Number(Boolean(state.growth)))} free</strong><small>${state.crew.length}/${Sim.capacity(state)} berths occupied${state.growth?" · 1 reserved":""}</small></article>
       <article class="hq-stat"><span>Happiness</span><strong class="${state.government.happiness<55?"bad":"good"}">${state.government.happiness}%</strong><small>Sustainable ${Sim.moraleTarget(state)}% · Approval ${Sim.approval(state)}%</small></article>
       <article class="hq-stat"><span>Recruitment</span><strong>${state.recruitment.offers.length} available</strong><small>${Sim.recruitmentPower(state)} broadcast power</small></article>
     </div>
@@ -783,10 +872,16 @@ function render() {
   const commandPanels=[...document.querySelectorAll("[data-command-panel][open]")].map(panel=>panel.dataset.commandPanel);
   $("#step").disabled=Boolean(state.government.founding);
   $("#turn-length").value=String(state.turnLength??1);
-  $("#step").textContent=state.turnLength===7?"End week":"End sol";
+  $("#turn-length").querySelector('[value="28"]').disabled=state.epoch<3;
+  $("#turn-length").querySelector('[value="336"]').disabled=state.epoch<5;
+  $("#step").textContent=({1:"End sol",7:"End week",28:"End month",336:"End year"})[state.turnLength??1];
+  $("#turn-report").textContent=turnReport;
+  $("#turn-report").hidden=!turnReport;
   const identity=focused?.matches("button")&&Object.entries(focused.dataset);
   setPressed("[data-view]","view",currentView);
   if(currentView==="stars") $("nav [data-view='map']").setAttribute("aria-pressed","true");
+  if(currentView==="operations") $("nav [data-view='colony']").setAttribute("aria-pressed","true");
+  if(currentView==="chapterhouse") $("nav [data-view='crew']").setAttribute("aria-pressed","true");
   $("#clock").textContent=`Sol ${String(state.sol).padStart(2,"0")} · ${Sim.epochs[state.epoch]} · ${state.difficulty==="easy"?"Easy":"Standard"}`;
   const forecast=structuredClone(state);
   const shortages=Sim.tick(forecast,true);
@@ -798,7 +893,8 @@ function render() {
     return `<div class="stock"><span>${icon(id)} ${label}</span><strong>${state.resources[id]}</strong>
     <small class="${shortages.includes(id)||delta<0?"bad":delta>0?"good":""}">${shortages.includes(id)?"Shortage":(delta>0?"+":"")+delta+" / sol"}</small></div>`;
   }).join("");
-  ({hq:()=>headquarters(forecast,shortages),colony,map:planet,crew:crewView,arrivals:arrivalsView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  ({hq:()=>headquarters(forecast,shortages),colony,operations:operationsView,vehicles:vehicleBay,map:planet,crew:crewView,arrivals:arrivalsView,chapterhouse:chapterhouseView,leader:leaderView,research,stars:starView,trade:tradeView})[currentView]();
+  if(currentView==="trade") document.querySelectorAll("[data-quote-side]").forEach(updateMarketQuote);
   $(".log").hidden=currentView!=="hq";
   for(const panel of commandPanels) {
     const restored=$(`[data-command-panel="${panel}"]`);
@@ -819,6 +915,22 @@ document.addEventListener("click",event=>{
   const previousCrisis=state.crisisReports?.at(-1);
   const previousEpoch=state.epoch;
   const wasFounding=Boolean(state.government.founding);
+  if(button.hasAttribute("data-market-action")) {
+    const panel=button.closest("[data-quote-side]");
+    Sim.trade(state,Number(panel.querySelector("[data-quote-trader]").value),panel.dataset.resource,panel.dataset.quoteSide,Number(panel.querySelector("[data-quote-quantity]").value));
+    render();return;
+  }
+  if(button.dataset.saveOrder!==undefined) {
+    const panel=button.closest(".standing-sale");
+    if(![...panel.querySelectorAll("input")].every(input=>input.reportValidity())) return;
+    Sim.setTradeOrder(state,button.dataset.saveOrder,Number(panel.querySelector("[data-order-reserve]").value),Number(panel.querySelector("[data-order-quantity]").value));
+    render();return;
+  }
+  if(button.dataset.cancelOrder!==undefined) {
+    state.tradeOrders=state.tradeOrders?.filter(order=>order.resource!==button.dataset.cancelOrder);
+    render();return;
+  }
+  if(button.dataset.roverPick!==undefined) {selectedRover=Number(button.dataset.roverPick);render();return;}
   if(button.hasAttribute("data-resonant-help")) {showResonantHelp();return;}
   if(button.id==="epoch-briefing") {showEpochBriefing();return;}
   if(button.dataset.crisisReport!==undefined) {
@@ -922,10 +1034,23 @@ document.addEventListener("click",event=>{
     let discovery;
     const length=state.turnLength??1;
     let advanced=0;
+    turnReport="";
     while(advanced<length&&!discovery) {
       const iceExpedition=state.epoch===0&&Sim.crisisPending(state)&&state.missions.find(mission=>mission.target===13);
-      Sim.tick(state,false,undefined,result=>{discovery=result;});
+      const crewCount=state.crew.length;
+      const requests=state.familyRequests?.length??0;
+      const election=state.government.nextElection;
+      const expeditions=state.missions.length+state.campaign.flights.length;
+      const due=state.crew.some(person=>Sim.serviceAge(state,person)===9*336-1);
+      const shortfall=Sim.tick(state,false,undefined,result=>{discovery=result;});
       advanced++;
+      const interruption=shortfall.length?"Supply shortage":crewCount!==state.crew.length?"Crew roster changed":
+        requests!==(state.familyRequests?.length??0)?"Chapterhouse requests changed":election!==state.government.nextElection?"Election completed":
+        expeditions!==state.missions.length+state.campaign.flights.length?"Expedition returned":due?"Retirement notice":null;
+      if(length>7&&interruption) {
+        turnReport=interruption+" · "+advanced+" of "+length+" sols advanced.";
+        break;
+      }
       if(state.crisisReports?.at(-1)!==previousCrisis||iceExpedition?.arrives===state.sol) break;
     }
     const report=state.crisisReports?.at(-1);
@@ -942,13 +1067,13 @@ document.addEventListener("click",event=>{
     if(!confirm("Replace this colony with a new one? Export your current save to keep a copy.")) return;
     const input=prompt("Enter a map seed, or leave blank for a random map.","");
     if(input===null) return;
-    state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);
+    state=Sim.fresh(input.trim().slice(0,40)||undefined,state.difficulty);turnReport="";
     party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];
     setView("hq"); selectedRoom=2;selectedSector=13;selectedCrew=0;message="";
   } else if(button.id==="export") {
     const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
-    link.href=url;link.download="far-meridian-sol-"+state.sol+".json";link.click();
+    link.href=url;link.download="distant-meridian-sol-"+state.sol+".json";link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     return;
   } else if(button.id==="import") {$("#save-file").click();return;}
@@ -978,8 +1103,10 @@ document.addEventListener("keydown",event=>{
 document.addEventListener("change",async event=>{
   const {target}=event;
   if(target.id==="turn-length") {
-    state.turnLength=target.value==="7"?7:1;
+    state.turnLength=target.value==="336"&&state.epoch>=5?336:target.value==="28"&&state.epoch>=3?28:target.value==="7"?7:1;
     render();
+  } else if(target.matches("[data-quote-trader],[data-quote-quantity]")) {
+    updateMarketQuote(target.closest("[data-quote-side]"));
   } else if(target.matches("[data-flight-crew]")) {
     const id=Number(target.dataset.flightCrew);
     flightCrew=target.checked?[...flightCrew,id]:flightCrew.filter(member=>member!==id);
@@ -1011,9 +1138,9 @@ document.addEventListener("change",async event=>{
       const data=decode(JSON.parse(await file.text()));
       if(!data) throw Error();
       if(confirm("Replace the current colony with this save?")) {
-        state=data;syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("hq");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
+        state=data;turnReport="";syncDifficulty();party=[];transport=[];selectedBrief="";selectedSite=homeSector;deepTask=false;destinationFocus=0;flightCrew=[];researchFocus="";camera.center=[...homeCenter];setView("hq");selectedRoom=2;selectedSector=13;selectedCrew=0;message="Save imported";pendingSave="";
       }
-    } catch {message="Import failed. Choose a valid Far Meridian save.";}
+    } catch {message="Import failed. Choose a valid Distant Meridian save.";}
     target.value="";
     render();
   }
@@ -1028,7 +1155,7 @@ function showCrisis(report,remaining=0) {
     <span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>
     <div><p class="eyebrow">COMMAND RECORD · SOL ${report.sol}</p><p>${safe(leader.name)}</p></div>
     </div><blockquote>${safe(crisis.account)}</blockquote>
-    ${remaining?`<p class="muted">The week paused with ${remaining} sols left unplayed.</p>`:""}`;
+    ${remaining?`<p class="muted">The turn paused with ${remaining} sols left unplayed.</p>`:""}`;
   $("#crisis-dialog").showModal();
 }
 
@@ -1064,7 +1191,7 @@ function showBreakthrough({tech,researcher,commissioned},remaining) {
     ${portrait?`<span class="portrait" aria-hidden="true" style="background-image:${portrait.backgroundImage};background-position:${portrait.backgroundPosition};background-size:${portrait.backgroundSize}"></span>`:""}
     <div><p class="eyebrow">${commissioned?"COMMISSION DISPATCH":"RESEARCH BREAKTHROUGH"}</p><p>${safe(author?.name??(commissioned?"Contract research team":"Directorate archive"))}</p></div>
     </div><blockquote>${safe(breakthroughQuotes[tech.id]??tech.desc)}</blockquote>
-    <p>${safe(tech.desc)}</p>${tech.id==="resonanceStudies"?resonantInstructions():""}${remaining?`<p class="muted">The week stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;
+    <p>${safe(tech.desc)}</p>${tech.id==="resonanceStudies"?resonantInstructions():""}${remaining?`<p class="muted">The turn stopped after this discovery. ${remaining} sols were left unplayed.</p>`:""}`;
   $("#breakthrough-dialog").showModal();
 }
 

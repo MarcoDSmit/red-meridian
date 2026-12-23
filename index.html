@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Far Meridian — Colony Sim</title>
+<title>Distant Meridian — Colony Sim</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="./build/red-meridian.js"></script>
 </head>
@@ -12,7 +12,7 @@
   <canvas id="landing-art" width="1000" height="570" aria-hidden="true"></canvas>
   <div class="landing-copy">
     <p class="eyebrow">VESPER EXPEDITION / SOL 01</p>
-    <h1 id="landing-title">Far Meridian</h1>
+    <h1 id="landing-title">Distant Meridian</h1>
     <p class="intro">Four people, one lander, and a signal nobody can explain.</p>
     <p>Commander Mara Vale brings the crew down in Vesper Basin with enough supplies to get started. The survey says there’s ice to the east. Deep beneath the landing site, an old signal repeats at the same hour every night.</p>
     <p>Build a settlement into the crater wall. Assign specialists, scout the basin for supplies, and follow the signal from the first landing to First Contact, then build ports and settlements across three galaxies.</p>
@@ -24,18 +24,18 @@
 </section>
 <div id="game-shell" hidden>
 <header class="top">
-  <div class="brand"><span class="mark">◉</span><div><h1>Far Meridian</h1><p>VESPER COLONY</p></div></div>
+  <div class="brand"><span class="mark">◉</span><div><h1>Distant Meridian</h1><p>VESPER COLONY</p></div></div>
   <div id="clock"></div>
   <div class="time-controls" aria-label="Turn controls">
-    <label>Turn <select id="turn-length" aria-label="Turn length"><option value="1">One sol</option><option value="7">One week</option></select></label><button id="step">End sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
+    <label>Turn <select id="turn-length" aria-label="Turn length"><option value="1">One sol</option><option value="7">One week</option><option value="28">One month</option><option value="336">One year</option></select></label><button id="step">End sol</button><button id="time-help" aria-label="Explain time controls" aria-expanded="false" aria-controls="game-time-guide">?</button>
   </div>
 </header>
-<div id="game-time-guide" hidden></div><div id="stocks" class="stocks" aria-label="Colony resources"></div>
+<div id="game-time-guide" hidden></div><p id="turn-report" role="status" hidden></p><div id="stocks" class="stocks" aria-label="Colony resources"></div>
 <main>
   <nav class="game-nav" aria-label="Game views">
     <button data-view="hq">Headquarters</button>
     <button data-view="colony">Settlements</button>
-    <button data-view="map">Maps</button>
+    <button data-view="map">Maps</button><button data-view="vehicles">Vehicle Bay</button>
     <button data-view="crew">Crew</button>
     <button data-view="arrivals">Arrivals</button>
     <button data-view="research">Research</button>
